@@ -373,8 +373,8 @@ function closeSubagentView(all) {
   state.subagentView = null;
   document.body.classList.remove('subagent-view-open');
   if (tab && tab.id === state.activeId) {
-    if (tab.el) tab.el.innerHTML = buildTimelineHtml(tab);
-    syncTimelineToActive();
+    renderTimeline(tab, false);
+    if (!tab._pinned) { const sc = $('#timeline-scroll'); if (sc) { sc.scrollTop = tab.scrollTop || 0; updateScrollButton(); } }
     renderChatHead(); updateComposerUI(); if (typeof renderInspector === 'function') renderInspector();
   }
 }

@@ -1093,3 +1093,13 @@ body.subagent-view-open #composer-zone, body.subagent-view-open #scroll-bottom {
   .composer-bar { gap: 5px; padding-left: 6px; padding-right: 6px; }
   .c-chip { padding: 0 5px; gap: 4px; }
 }
+
+
+/* ---------- Windowed timeline: earlier-history loader & long-conversation rendering ---------- */
+.tl-earlier { display: flex; justify-content: center; padding: 2px 0 6px; }
+.tl-earlier-btn { display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-2); font: inherit; font-size: 12px; cursor: pointer; transition: background .14s, color .14s, border-color .14s; }
+.tl-earlier-btn:hover { background: var(--bg-hover); color: var(--text); border-color: var(--border-strong); }
+.tl-earlier-btn kbd { font-size: 10px; color: var(--text-3); border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px; font-family: inherit; }
+/* Offscreen messages keep their estimated height instead of being laid out, so even
+   fully expanded conversations stay responsive while scrolling. */
+.timeline-inner > .item, .sub-events > .item { content-visibility: auto; contain-intrinsic-size: auto 72px; }

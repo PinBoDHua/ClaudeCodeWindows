@@ -30,6 +30,7 @@ function fmtRel(ts) {
   if (ts >= day0 - 6 * 86400000) return `${Math.floor((day0 - ts) / 86400000) + 1} 天前`;
   return `${d.getMonth() + 1}月${d.getDate()}日`;
 }
+function fmtSessionCost(u) { return (!u || u.cost == null) ? '—' : fmtCost(u.cost); }
 function fmtCost(c, fixed) {
   const v = Number(c) || 0;
   if (v === 0) return fixed === false ? '$0' : '$0.0000';

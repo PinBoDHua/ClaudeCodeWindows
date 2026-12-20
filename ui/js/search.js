@@ -93,6 +93,7 @@ function focusSearchHitInActiveTab(match) {
   if (!item && match.needle) item = tab.items.find(it => (it.kind === 'user' || it.kind === 'assistant') && String(it.text || '').includes(match.needle));
   if (!item && match.needle) { const n = match.needle.slice(0, 14); item = tab.items.find(it => (it.kind === 'user' || it.kind === 'assistant') && String(it.text || '').includes(n)); }
   if (item && tab.el) {
+    if (typeof timelineWindowFrom === 'function' && timelineWindowFrom(tab) > 0 && typeof expandTimelineAll === 'function') expandTimelineAll(tab);
     const el = tab.el.querySelector('[data-item-id="' + attrSel(item.id) + '"]');
     if (el) { tab._pinned = false; el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.classList.add('find-flash'); setTimeout(() => el.classList.remove('find-flash'), 2400); updateScrollButton(); return; }
   }
@@ -123,12 +124,15 @@ function runFind(query, keepActive) {
   const tab = activeTab(); const q = String(query || ''); const prev = state.find || {};
   clearFindHighlights();
   if (!tab || !tab.el || !q.trim()) { state.find = { query: q, hits: [], active: -1, capped: false }; updateFindBar(); return; }
+  // A windowed conversation only has its newest items in the DOM; materialize the rest so
+  // find covers the whole conversation, not just what is currently rendered.
+  if (typeof timelineWindowFrom === 'function' && timelineWindowFrom(tab) > 0 && typeof expandTimelineAll === 'function') expandTimelineAll(tab);
   const needle = q.toLowerCase(); const hits = []; let capped = false;
   const walker = document.createTreeWalker(tab.el, NodeFilter.SHOW_TEXT, { acceptNode(node) {
     if (!node.nodeValue || !node.parentElement) return NodeFilter.FILTER_REJECT;
     const p = node.parentElement;
     if (p.closest('button, .msg-actions, script, style, .turn-sep')) return NodeFilter.FILTER_REJECT;
-    if (!p.offsetParent) return NodeFilter.FILTER_REJECT;
+    if (typeof timelineTextVisible === 'function' ? !timelineTextVisible(p) : !p.offsetParent) return NodeFilter.FILTER_REJECT;
     return NodeFilter.FILTER_ACCEPT;
   } });
   let node;

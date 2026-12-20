@@ -162,7 +162,7 @@ async function saveSession(tab) {
     tokens: { input: tab.usage.input || 0, output: tab.usage.output || 0, cacheRead: tab.usage.cacheRead || 0, cacheWrite: tab.usage.cacheWrite || 0 },
     contextWindow: tab.usage.contextWindow || 0, contextTokens: tab.usage.contextTokens || 0,
     live: tab.usage.live ? { input: tab.usage.live.input || 0, cacheRead: tab.usage.live.cacheRead || 0, cacheWrite: tab.usage.live.cacheWrite || 0, output: tab.usage.live.output || 0 } : null,
-    effort: tab.effort || 'default', contextLength: tab.contextLength || '', turns: tab.usage.turns || 0,
+    effort: tab.effort || 'default', contextLength: tab.contextLength || '', turns: tab.usage.turns || 0, durationMs: tab.usage.durationMs || 0,
   };
   try {
     const clean = tab.items.map(itemForStorage);

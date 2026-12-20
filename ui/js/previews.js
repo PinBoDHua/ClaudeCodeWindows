@@ -78,7 +78,7 @@ async function openFilePicker(opts) {
 /* Human-friendly Markdown transcript used by "export session". */
 function buildSessionMarkdown(tab) {
   const F = String.fromCharCode(96, 96, 96);
-  const L = [`# ${tab.title || 'Claude Code 会话'}`, '', `- 工作区：${F}${tab.cwd || '—'}${F}`, `- 模型：${tabModelLabel(tab)}`, `- 权限模式：${permModeInfo(tab.permissionMode).label}`, `- 导出时间：${new Date().toLocaleString('zh-CN')}`, `- 累计成本：${fmtCost(tab.usage.cost)} · ${tab.usage.turns || 0} 轮`, '', '---', ''];
+  const L = [`# ${tab.title || 'Claude Code 会话'}`, '', `- 工作区：${F}${tab.cwd || '—'}${F}`, `- 模型：${tabModelLabel(tab)}`, `- 权限模式：${permModeInfo(tab.permissionMode).label}`, `- 导出时间：${new Date().toLocaleString('zh-CN')}`, `- 累计成本：${fmtSessionCost(tab.usage)} · ${tab.usage.turns || 0} 轮`, '', '---', ''];
   for (const it of tab.items) {
     if (it.kind === 'user') {
       L.push('## 用户', '', it.text || '', '');

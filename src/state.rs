@@ -1,7 +1,7 @@
 //! Shared application state and the IPC command dispatcher.
 use crate::claude::{self, ClaudeInstall, Runtime};
 use crate::fsapi;
-use crate::native::{self, CacheEntry};
+use crate::native::{self, CacheEntry, DocCacheEntry};
 use crate::search;
 use crate::terminal::{self, TerminalRuntime};
 use crate::store::{self, Store};
@@ -24,6 +24,7 @@ pub struct AppState {
     pub install: Mutex<ClaudeInstall>,
     pub runtimes: Mutex<HashMap<String, Arc<Runtime>>>,
     pub native_cache: Mutex<HashMap<String, CacheEntry>>,
+    pub native_sessions: Mutex<HashMap<String, DocCacheEntry>>,
     pub search_cache: Mutex<HashMap<String, search::CacheEntry>>,
     pub terminals: Mutex<HashMap<String, Arc<TerminalRuntime>>>,
 }
@@ -41,6 +42,7 @@ impl AppState {
             install: Mutex::new(install),
             runtimes: Mutex::new(HashMap::new()),
             native_cache: Mutex::new(HashMap::new()),
+            native_sessions: Mutex::new(HashMap::new()),
             search_cache: Mutex::new(HashMap::new()),
             terminals: Mutex::new(HashMap::new()),
         }
@@ -79,6 +81,7 @@ fn diagnostics(state: &AppState) -> Result<Value, String> {
     let runtime_count = lock(&state.runtimes).len();
     let terminal_count = lock(&state.terminals).len();
     let native_cache_count = lock(&state.native_cache).len();
+    let native_session_count = lock(&state.native_sessions).len();
     let search_cache_count = lock(&state.search_cache).len();
     Ok(json!({
         "app": {
@@ -99,6 +102,7 @@ fn diagnostics(state: &AppState) -> Result<Value, String> {
             "projects": projects.len(),
             "settingsKeys": settings.as_object().map(|o| o.len()).unwrap_or(0),
             "nativeCacheEntries": native_cache_count,
+            "nativeSessionCacheEntries": native_session_count,
             "searchCacheEntries": search_cache_count
         },
         "runtime": {
@@ -209,7 +213,7 @@ pub fn handle_command(state: &AppState, cmd: &str, args: &Value) -> Result<Value
                 return Ok(doc);
             }
             if native::native_exists(&id) {
-                let mut doc = native::load_native_session(&id)?;
+                let mut doc = native::load_native_session_cached(&state.native_sessions, &id)?;
                 doc["meta"]["source"] = json!("claude");
                 return Ok(doc);
             }

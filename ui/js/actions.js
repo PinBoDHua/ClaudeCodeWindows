@@ -77,10 +77,10 @@ function tabFromDoc(doc) {
     modelResolved: m.model || '', effort: (m.effort && EFFORT_LEVELS.some(e => e.id === m.effort)) ? m.effort : (state.settings.effort || 'default'),
     contextLength: (m.contextLength != null && CONTEXT_LENGTHS.some(c => c.id === String(m.contextLength))) ? String(m.contextLength) : '',
     usage: {
-      cost: Number(m.cost) || 0, turns: Number(m.turns) || 0, contextWindow: Number(m.contextWindow) || 0,
+      cost: m.cost == null ? null : (Number(m.cost) || 0), turns: Number(m.turns) || 0, contextWindow: Number(m.contextWindow) || 0,
       contextTokens: Number(m.contextTokens) || 0,
       live: m.live && typeof m.live === 'object' ? { input: Number(m.live.input) || 0, cacheRead: Number(m.live.cacheRead) || 0, cacheWrite: Number(m.live.cacheWrite) || 0, output: Number(m.live.output) || 0 } : null,
-      input: Number(tk.input) || 0, output: Number(tk.output) || 0, cacheRead: Number(tk.cacheRead) || 0, cacheWrite: Number(tk.cacheWrite) || 0, durationMs: 0,
+      input: Number(tk.input) || 0, output: Number(tk.output) || 0, cacheRead: Number(tk.cacheRead) || 0, cacheWrite: Number(tk.cacheWrite) || 0, durationMs: Number(m.durationMs) || 0,
     },
     costBase: Number(m.cost) || 0,
     _seenIds: new Set(items.map(i => i.id)),
@@ -272,6 +272,7 @@ function handleAction(el, e) {
     case 'tab-close': e.stopPropagation(); closeTab(el.dataset.id); break;
     case 'new-tab': startNewSession(); break;
     case 'open-session': openSession(el.dataset.id); break;
+    case 'load-earlier': { if (tab && typeof expandTimelineEarlier === 'function') expandTimelineEarlier(tab, TL_CHUNK_ITEMS); break; }
     case 'rename-session': e.stopPropagation(); renameSession(el.dataset.id); break;
     case 'archive-session': e.stopPropagation(); archiveSession(el.dataset.id); break;
     case 'archive-restore': restoreArchivedSession(el.dataset.id, { fromArchive: true }); break;
