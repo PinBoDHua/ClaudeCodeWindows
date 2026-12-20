@@ -104,13 +104,13 @@ function openPromptEditor(prompt, baseline) {
   const existing = (prompt && !isBuiltinCopy && prompt.id) ? ((state.prompts || []).find(p => p.id === prompt.id) || null) : null;
   const draft = { id: existing ? existing.id : ('p-' + uid()), title: (prompt && prompt.title) || '', category: (prompt && prompt.category) || '通用', content: (prompt && prompt.content) || '' };
   const customCats = Array.from(new Set([...PROMPT_CATEGORIES, ...(state.prompts || []).map(p => p.category || '通用'), draft.category]));
-  const catOpts = customCats.map(c => `<option value="${esc(c)}" ${draft.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('');
+  const catSelect = selectFieldHtml({ id: 'vault-category', inputId: 'pv-cat', title: '分类', options: customCats.map(c => ({ value: c, label: c })), value: draft.category, className: 'dd-block', align: 'left', matchWidth: true });
   const editorTitle = existing ? '编辑提示词' : (isBuiltinCopy ? '复制为新提示词' : '新建提示词');
   const baseSaved = existing ? { title: existing.title || '', category: existing.category || '通用', content: existing.content || '' } : null;
   const html = `${modalHeadHtml(editorTitle, '保存后会出现在“我的提示词”中；提示词只保存在本机', 'book', '', true)}
     <div class="modal-body">
       <div class="field"><label>标题</label><input type="text" id="pv-title" maxlength="80" value="${esc(draft.title)}" placeholder="例如：发布前检查" autocomplete="off"></div>
-      <div class="field"><label>分类</label><select id="pv-cat">${catOpts}</select></div>
+      <div class="field"><label>分类</label>${catSelect}</div>
       <div class="field"><label>提示词内容</label><textarea id="pv-content" class="vault-editor" placeholder="写下你希望 Claude 执行的内容…">${esc(draft.content)}</textarea><div class="hint">写清楚目标、约束与期望的输出形式，效果会更稳定。保存后可以在命令面板中直接搜索并使用。</div></div>
     </div>
     <div class="modal-foot"><div class="foot-left">${icon('book', 13)}Ctrl+S 保存 · 最多 20,000 字符</div><button class="btn btn-ghost" id="pv-cancel">取消</button><button class="btn btn-primary" id="pv-save">${icon('check', 14)}保存提示词</button></div>`;

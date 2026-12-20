@@ -6,8 +6,49 @@
 const TL_TAIL_ITEMS = 60;
 const TL_CHUNK_ITEMS = 80;
 const TL_FULL_LIMIT = 140;
+/* Streaming thinking text lives in its own 300px scroll box, so pinning the outer timeline
+ * is not enough: the newest reasoning lines appear below the fold unless the inner box
+ * follows them too. Follow the live tail by default; if the reader scrolls up inside the
+ * box we stop following and remember their offset until they return to the bottom (or
+ * collapse and reopen the card). */
+function thinkingFollow(tab, id) {
+  return !(tab && tab._thinkFollow && tab._thinkFollow.get(id) === false);
+}
+function setThinkingFollow(tab, id, follow) {
+  if (!tab || !id) return;
+  if (!tab._thinkFollow) tab._thinkFollow = new Map();
+  tab._thinkFollow.set(id, !!follow);
+}
+function pinThinkingText(tab, textEl) {
+  if (!textEl) return false;
+  const card = textEl.closest ? textEl.closest('.thinking-card') : null;
+  const id = card ? card.dataset.itemId : '';
+  if (id && !thinkingFollow(tab, id)) return false;
+  textEl.scrollTop = textEl.scrollHeight;
+  return true;
+}
+function restoreThinkingScroll(tab) {
+  if (!tab || !tab.el) return;
+  const list = tab.el.querySelectorAll('.thinking-card.streaming.open .thinking-text');
+  for (const el of list) {
+    const card = el.closest('.thinking-card'); const id = card ? card.dataset.itemId : '';
+    if (!pinThinkingText(tab, el) && id && tab._thinkScroll && tab._thinkScroll.has(id)) el.scrollTop = tab._thinkScroll.get(id);
+  }
+}
 function ensureTabEl(tab) {
-  if (!tab.el) { tab.el = document.createElement('div'); tab.el.className = 'timeline-inner'; tab._pinned = true; tab._rendered = false; }
+  if (!tab.el) {
+    tab.el = document.createElement('div'); tab.el.className = 'timeline-inner'; tab._pinned = true; tab._rendered = false;
+    // Scroll events do not bubble, but a capture listener on the wrapper still sees
+    // every inner thinking-text scroll and can tell whether the reader is at the tail.
+    tab.el.addEventListener('scroll', (e) => {
+      const t = e.target;
+      if (!t || !t.classList || !t.classList.contains('thinking-text')) return;
+      const card = t.closest('.thinking-card'); const id = card && card.dataset.itemId; if (!id) return;
+      setThinkingFollow(tab, id, t.scrollHeight - t.scrollTop - t.clientHeight < 28);
+      if (!tab._thinkScroll) tab._thinkScroll = new Map();
+      tab._thinkScroll.set(id, t.scrollTop);
+    }, { capture: true, passive: true });
+  }
   if (!tab._rendered) renderTimeline(tab, false);
   return tab.el;
 }
@@ -114,6 +155,7 @@ function syncTimelineToActive() {
   if (timelineEl.firstElementChild !== el || timelineEl.children.length !== 1) timelineEl.replaceChildren(el);
   timelineEl.classList.toggle('empty', tab.items.length === 0);
   if (sc) { if (tab._pinned) { sc.scrollTop = sc.scrollHeight; repinTimelineBottom(tab); } else sc.scrollTop = tab.scrollTop || 0; }
+  restoreThinkingScroll(tab);
   updateScrollButton();
   observeEarlierSentinel(tab);
 }
@@ -152,6 +194,7 @@ function renderTimeline(tab, _unused) {
   tab.el.innerHTML = buildTimelineHtml(tab, tab._renderFrom);
   tab.el.classList.toggle('empty-hero', tab.items.length === 0);
   tab._rendered = true;
+  restoreThinkingScroll(tab);
   const subViewOpen = !!(state.subagentView && state.subagentView.tabId === tab.id);
   if (isActive && !subViewOpen) {
     const timelineEl = $('#timeline');
@@ -255,13 +298,14 @@ function renderTurnHtml(it) {
   if (it.cost != null) parts.push(fmtCost(it.cost));
   return `<div class="item turn-sep"><span class="line"></span><span class="turn-pill">${icon('check', 11)}已完成${parts.length ? ' · ' + parts.join(' · ') : ''}</span><span class="line"></span></div>`;
 }
-function updateStreamingDom(el, it) {
+function updateStreamingDom(el, it, tab) {
   if (!el) return;
   if (it.kind === 'thinking') {
     const textEl = el.querySelector('.thinking-text'); if (textEl) textEl.textContent = it.text || '…';
     const meta = el.querySelector('.thinking-meta'); const tokens = Math.max(1, Math.round((it.text || '').length / 3.5));
     if (meta) meta.textContent = `${fmtNum(tokens)} tokens · 实时`;
-    if (it.streaming) el.classList.add('streaming'); else { el.classList.remove('streaming'); const t = el.querySelector('.thinking-title'); if (t) t.textContent = '思考过程'; }
+    if (it.streaming) { el.classList.add('streaming'); pinThinkingText(tab, textEl); }
+    else { el.classList.remove('streaming'); const t = el.querySelector('.thinking-title'); if (t) t.textContent = '思考过程'; }
   } else if (it.kind === 'assistant') {
     const main = el.querySelector('.assistant-main'); if (!main) return;
     const body = main.querySelector('.md-body');

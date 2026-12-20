@@ -51,8 +51,9 @@ function renderTabs() {
 }
 function renderProjectSwitch() {
   const host = $('#project-switch'); if (!host) return;
+  if (state.popover && state.popover.anchor && host.contains(state.popover.anchor)) return;
   const ws = state.workspace; const name = ws ? basename(ws) : '选择工作区';
-  host.innerHTML = `<button class="project-switch" data-action="project-menu" title="${esc(ws || '选择项目文件夹')}"><span class="ps-icon">${icon(ws ? 'folder-open' : 'folder', 15)}</span><span class="ps-text"><span class="ps-label">当前工作区</span><span class="ps-name">${esc(name)}</span></span><span class="ps-chev">${icon('chevron-down', 14)}</span></button>`;
+  host.innerHTML = `<button class="project-switch" data-action="project-menu" aria-haspopup="menu" aria-expanded="false" title="${esc(ws || '选择项目文件夹')}"><span class="ps-icon">${icon(ws ? 'folder-open' : 'folder', 15)}</span><span class="ps-text"><span class="ps-label">当前工作区</span><span class="ps-name">${esc(name)}</span></span><span class="ps-chev">${icon('chevron-down', 14)}</span></button>`;
 }
 function groupSessions(list) {
   const now = new Date(); const day0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -125,6 +126,7 @@ function renderSideFoot() {
 }
 function renderChatHead() {
   const host = $('#chat-head'); if (!host) return;
+  if (state.popover && state.popover.anchor && state.popover.anchor.closest && state.popover.anchor.closest('#chat-head')) closePopovers();
   const tab = activeTab(); if (!tab) { host.innerHTML = ''; return; }
   const mode = permModeInfo(tab.permissionMode); const st = tabStatusClass(tab);
   const ws = tab.cwd ? basename(tab.cwd) : '未选择工作区';
@@ -132,7 +134,7 @@ function renderChatHead() {
   const ringColor = ctx.pct >= 85 ? 'var(--red)' : ctx.pct >= 65 ? 'var(--yellow)' : 'var(--accent)';
   const subs = (typeof subagentCounts === 'function') ? subagentCounts(tab) : { total: 0, running: 0 };
   const subChip = subs.total ? `<button class="h-chip subagent-chip ${subs.running ? 'running' : ''}" data-action="open-subagent-list" title="查看本会话的子代理活动（${subs.running} 个运行中 / 共 ${subs.total} 个）">${subs.running ? icon('refresh', 14, 'spin') : icon('bot', 14)}<span class="chip-long">子代理${subs.running ? ' ' + subs.running + '/' + subs.total : ' ' + subs.total}</span></button>` : '';
-  host.innerHTML = `<div class="ch-left"><button class="icon-btn" data-action="toggle-sidebar" title="切换侧边栏 (Ctrl+B)">${icon('panel-left', 17)}</button><div class="ch-titles"><div class="ch-title" data-action="rename-current" title="点击重命名会话">${esc(tab.title)}</div><div class="ch-sub"><button class="ws-chip" data-action="pick-workspace" title="${esc(tab.cwd || '选择工作区')}">${icon('folder', 12)}${esc(ws)}</button><span class="status-pill ${st}"><span class="sdot"></span>${esc(statusLabel(tab))}</span></div></div></div><div class="ch-right"><button class="h-chip ${mode.id === 'bypassPermissions' ? 'danger' : mode.id === 'plan' ? 'plan' : ''}" data-action="mode-menu" title="${esc(mode.hint)}">${icon(mode.icon, 14)}<span class="chip-long">${esc(mode.label)}</span></button><button class="h-chip" data-action="model-menu" title="切换模型（当前：${esc(tabModelLabel(tab))}）">${icon('cpu', 14)}<span class="chip-long">${esc(tabModelLabel(tab))}</span></button>${subChip}<div class="context-meter" title="上下文占用 ${ctx.pct}%（${fmtFull(ctx.tokens)} / ${fmtFull(ctx.windowSize)} tokens）"><svg width="30" height="30" viewBox="0 0 30 30"><circle class="ring-bg" cx="15" cy="15" r="${r}" fill="none" stroke-width="3"/><circle class="ring-fg" cx="15" cy="15" r="${r}" fill="none" stroke-width="3" stroke-linecap="round" stroke="${ringColor}" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${(circ * (1 - ctx.pct / 100)).toFixed(1)}"/></svg><span>${ctx.pct}%</span></div><div class="cost-chip" title="${tab.usage.cost == null ? '本会话累计成本 · 终端会话退出后由 Claude Code 写入成本，重新打开即可看到' : '本会话累计成本'}">${icon('dollar', 12)}${fmtSessionCost(tab.usage)}</div><button class="icon-btn ${state.terminal && state.terminal.open ? 'active' : ''}" data-action="toggle-terminal" title="内置终端 (Ctrl+&#96;)">${icon('terminal', 16)}</button><button class="icon-btn" data-action="fork-current" title="分叉会话（保留历史并开启新分支）">${icon('git-branch', 16)}</button><button class="icon-btn ${state.focusMode ? 'active' : ''}" data-action="toggle-focus" title="${state.focusMode ? '退出专注模式' : '进入专注模式'}">${icon('maximize', 16)}</button><button class="icon-btn ${state.settings.inspectorVisible && !state.focusMode ? 'active' : ''}" data-action="toggle-inspector" title="切换右侧面板 (Ctrl+J)">${icon('panel-right', 17)}</button></div>`;
+  host.innerHTML = `<div class="ch-left"><button class="icon-btn" data-action="toggle-sidebar" title="切换侧边栏 (Ctrl+B)">${icon('panel-left', 17)}</button><div class="ch-titles"><div class="ch-title" data-action="rename-current" title="点击重命名会话">${esc(tab.title)}</div><div class="ch-sub"><button class="ws-chip" data-action="pick-workspace" title="${esc(tab.cwd || '选择工作区')}">${icon('folder', 12)}${esc(ws)}</button><span class="status-pill ${st}"><span class="sdot"></span>${esc(statusLabel(tab))}</span></div></div></div><div class="ch-right"><button class="h-chip ${mode.id === 'bypassPermissions' ? 'danger' : mode.id === 'plan' ? 'plan' : ''}" data-action="mode-menu" aria-haspopup="menu" aria-expanded="false" title="${esc(mode.hint)}">${icon(mode.icon, 14)}<span class="chip-long">${esc(mode.label)}</span></button><button class="h-chip" data-action="model-menu" aria-haspopup="menu" aria-expanded="false" title="切换模型（当前：${esc(tabModelLabel(tab))}）">${icon('cpu', 14)}<span class="chip-long">${esc(tabModelLabel(tab))}</span></button>${subChip}<div class="context-meter" title="上下文占用 ${ctx.pct}%（${fmtFull(ctx.tokens)} / ${fmtFull(ctx.windowSize)} tokens）"><svg width="30" height="30" viewBox="0 0 30 30"><circle class="ring-bg" cx="15" cy="15" r="${r}" fill="none" stroke-width="3"/><circle class="ring-fg" cx="15" cy="15" r="${r}" fill="none" stroke-width="3" stroke-linecap="round" stroke="${ringColor}" stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${(circ * (1 - ctx.pct / 100)).toFixed(1)}"/></svg><span>${ctx.pct}%</span></div><div class="cost-chip" title="${tab.usage.cost == null ? '本会话累计成本 · 终端会话退出后由 Claude Code 写入成本，重新打开即可看到' : '本会话累计成本'}">${icon('dollar', 12)}${fmtSessionCost(tab.usage)}</div><button class="icon-btn ${state.terminal && state.terminal.open ? 'active' : ''}" data-action="toggle-terminal" title="内置终端 (Ctrl+&#96;)">${icon('terminal', 16)}</button><button class="icon-btn" data-action="fork-current" title="分叉会话（保留历史并开启新分支）">${icon('git-branch', 16)}</button><button class="icon-btn ${state.focusMode ? 'active' : ''}" data-action="toggle-focus" title="${state.focusMode ? '退出专注模式' : '进入专注模式'}">${icon('maximize', 16)}</button><button class="icon-btn ${state.settings.inspectorVisible && !state.focusMode ? 'active' : ''}" data-action="toggle-inspector" title="切换右侧面板 (Ctrl+J)">${icon('panel-right', 17)}</button></div>`;
 }
 
 /* ---------- Composer ---------- */
@@ -149,10 +151,10 @@ function mountComposer() {
         <div class="c-left">
           <button class="c-icon-btn" data-action="attach-file" title="引用工作区文件">${icon('plus', 17)}</button>
           <button class="c-icon-btn" data-action="open-prompts" title="提示词库 (Ctrl+Shift+P)">${icon('book', 16)}</button>
-          <button class="c-chip" id="chip-mode" data-action="mode-menu"></button>
-          <button class="c-chip" id="chip-model" data-action="model-menu"></button>
-          <button class="c-chip" id="chip-effort" data-action="effort-menu"></button>
-          <button class="c-chip" id="chip-context" data-action="context-menu"></button>
+          <button class="c-chip" id="chip-mode" data-action="mode-menu" aria-haspopup="menu" aria-expanded="false"></button>
+          <button class="c-chip" id="chip-model" data-action="model-menu" aria-haspopup="menu" aria-expanded="false"></button>
+          <button class="c-chip" id="chip-effort" data-action="effort-menu" aria-haspopup="menu" aria-expanded="false"></button>
+          <button class="c-chip" id="chip-context" data-action="context-menu" aria-haspopup="menu" aria-expanded="false"></button>
         </div>
         <div class="c-right"><button class="queue-send-btn" id="btn-queue" data-action="queue-add" title="加入排队队列 (Ctrl+Enter)">${icon('corner-down-left', 13)}<span>排队</span></button><span class="c-hint" id="composer-hint"></span><button class="send-btn" id="btn-send" data-action="send" title="发送 (Enter)"></button></div>
       </div>

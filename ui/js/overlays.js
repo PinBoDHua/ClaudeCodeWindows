@@ -1,51 +1,232 @@
-/* Popovers, modal framework, permission dialogs, workspace picker, settings, usage and command palette. */
-function closePopovers() { const host = $('#popover-root'); if (host) host.innerHTML = ''; state.popover = null; }
+/* Popovers, custom selects, modal framework, permission dialogs, workspace picker, settings, usage and command palette. */
+const POPOVER_TRIGGER_SEL = '[data-action="project-menu"],[data-action="mode-menu"],[data-action="model-menu"],[data-action="effort-menu"],[data-action="context-menu"],[data-action="select-open"]';
+let _popCleanup = null;
+function closePopovers() {
+  if (_popCleanup) { try { _popCleanup(); } catch (e) {} _popCleanup = null; }
+  const host = $('#popover-root'); if (host) host.innerHTML = '';
+  const anchor = state.popover && state.popover.anchor;
+  if (anchor && anchor.setAttribute) anchor.setAttribute('aria-expanded', 'false');
+  state.popover = null;
+}
+function placePopover(pop, anchor, opts) {
+  opts = opts || {};
+  const r = anchor.getBoundingClientRect();
+  const vw = window.innerWidth, vh = window.innerHeight, edge = 8, gap = opts.gap == null ? 6 : opts.gap, maxH = 400;
+  pop.style.width = ''; pop.style.minWidth = ''; pop.style.maxWidth = ''; pop.style.maxHeight = '';
+  if (opts.matchWidth) {
+    const w = Math.max(1, Math.min(Math.round(r.width), vw - edge * 2));
+    pop.style.width = w + 'px'; pop.style.minWidth = w + 'px'; pop.style.maxWidth = w + 'px';
+  } else {
+    if (opts.width) pop.style.width = Math.round(opts.width) + 'px';
+    if (opts.minWidth) pop.style.minWidth = Math.round(opts.minWidth) + 'px';
+    if (opts.maxWidth) pop.style.maxWidth = Math.round(opts.maxWidth) + 'px';
+  }
+  const pw = pop.offsetWidth;
+  let ph = pop.offsetHeight;
+  const spaceBelow = vh - r.bottom - gap - edge, spaceAbove = r.top - gap - edge;
+  let place = 'bottom';
+  if (ph > spaceBelow && ph > spaceAbove) {
+    // Neither side fits the full menu: cap it to the roomier side rather than covering the trigger.
+    place = spaceAbove > spaceBelow ? 'top' : 'bottom';
+    const avail = Math.max(96, place === 'top' ? spaceAbove : spaceBelow);
+    pop.style.maxHeight = Math.min(maxH, avail) + 'px';
+    ph = pop.offsetHeight;
+  } else if (ph > spaceBelow && spaceAbove > spaceBelow) {
+    place = 'top';
+  }
+  let left = opts.align === 'right' ? r.right - pw : opts.align === 'center' ? r.left + (r.width - pw) / 2 : r.left;
+  left = Math.max(edge, Math.min(vw - pw - edge, left));
+  let top = place === 'top' ? r.top - ph - gap : r.bottom + gap;
+  top = Math.max(edge, Math.min(vh - ph - edge, top));
+  pop.style.left = Math.round(left) + 'px'; pop.style.top = Math.round(top) + 'px';
+  pop.dataset.place = place;
+  const ox = Math.max(10, Math.min(pw - 10, (r.left + r.width / 2) - left));
+  pop.style.transformOrigin = `${Math.round(ox)}px ${place === 'top' ? ph : 0}px`;
+}
 function openPopover(anchor, html, opts) {
   opts = opts || {}; const host = $('#popover-root'); if (!host || !anchor) return;
-  host.innerHTML = `<div class="popover" id="active-popover">${html}</div>`;
-  const pop = $('#active-popover'); const r = anchor.getBoundingClientRect();
-  pop.style.visibility = 'hidden';
-  const pw = pop.offsetWidth, ph = pop.offsetHeight;
-  let left = opts.align === 'right' ? r.right - pw : r.left;
-  left = Math.max(8, Math.min(window.innerWidth - pw - 8, left));
-  let top = r.bottom + 6;
-  if (top + ph > window.innerHeight - 8) top = Math.max(8, r.top - ph - 6);
-  pop.style.left = left + 'px'; pop.style.top = top + 'px'; pop.style.visibility = '';
-  state.popover = { anchor };
+  closePopovers();
+  host.innerHTML = `<div class="popover ${opts.className || ''}" id="active-popover"${opts.role ? ` role="${esc(opts.role)}"` : ''}>${html}</div>`;
+  const pop = $('#active-popover');
+  pop.style.visibility = 'hidden'; pop.style.animation = 'none';
+  placePopover(pop, anchor, opts);
+  pop.style.visibility = ''; void pop.offsetWidth; pop.style.animation = '';
+  if (anchor.setAttribute) anchor.setAttribute('aria-expanded', 'true');
+  const items = $$('.pop-item:not([disabled])', pop);
+  let kb = items.findIndex(el => el.classList.contains('active'));
+  if (kb < 0 && items.length) kb = 0;
+  state.popover = { anchor, kb: items.length ? kb : -1 };
+  if (items.length && kb >= 0 && items[kb].classList.contains('active')) { try { items[kb].scrollIntoView({ block: 'nearest' }); } catch (e) {} }
+  const onScroll = (e) => {
+    const t = e.target;
+    if (t && t.closest && t.closest('#active-popover')) return;
+    closePopovers();
+  };
+  const onFocusIn = (e) => {
+    const t = e.target;
+    if (!t || t === anchor) return;
+    if (t.closest && t.closest('#active-popover')) return;
+    closePopovers();
+  };
+  window.addEventListener('scroll', onScroll, true);
+  document.addEventListener('focusin', onFocusIn, true);
+  _popCleanup = () => { window.removeEventListener('scroll', onScroll, true); document.removeEventListener('focusin', onFocusIn, true); };
 }
+function setPopoverKb(idx) {
+  if (!state.popover) return;
+  const pop = $('#active-popover'); if (!pop) return;
+  const items = $$('.pop-item:not([disabled])', pop); if (!items.length) return;
+  idx = Math.max(0, Math.min(items.length - 1, idx));
+  items.forEach((el, i) => el.classList.toggle('kb', i === idx));
+  state.popover.kb = idx;
+  try { items[idx].scrollIntoView({ block: 'nearest' }); } catch (e) {}
+}
+function movePopoverKb(dir) {
+  if (!state.popover) return;
+  const pop = $('#active-popover'); if (!pop) return;
+  const items = $$('.pop-item:not([disabled])', pop); if (!items.length) return;
+  const cur = typeof state.popover.kb === 'number' ? state.popover.kb : -1;
+  const idx = cur < 0 ? (dir > 0 ? 0 : items.length - 1) : (cur + dir + items.length) % items.length;
+  setPopoverKb(idx);
+}
+function showPopoverKb(fromEnd) {
+  if (!state.popover) return;
+  const pop = $('#active-popover'); if (!pop) return;
+  const items = $$('.pop-item:not([disabled])', pop); if (!items.length) return;
+  let idx = typeof state.popover.kb === 'number' ? state.popover.kb : -1;
+  if (idx < 0 || idx >= items.length) idx = fromEnd ? items.length - 1 : 0;
+  setPopoverKb(idx);
+}
+function handlePopoverKeyDown(e) {
+  if (!state.popover) return false;
+  if (e.ctrlKey || e.metaKey || e.altKey) return false;
+  const t = e.target;
+  if (t && t !== state.popover.anchor && t.closest && t.closest('input, textarea, select, [contenteditable="true"]')) return false;
+  const key = e.key;
+  if (key === 'Escape') {
+    const anchor = state.popover.anchor; closePopovers();
+    if (anchor && document.body.contains(anchor)) { try { anchor.focus({ preventScroll: true }); } catch (err) {} }
+    e.preventDefault(); return true;
+  }
+  if (key === 'ArrowDown') { movePopoverKb(1); e.preventDefault(); return true; }
+  if (key === 'ArrowUp') { movePopoverKb(-1); e.preventDefault(); return true; }
+  if (key === 'Home' || key === 'End') {
+    const pop = $('#active-popover'); const items = pop ? $$('.pop-item:not([disabled])', pop) : [];
+    if (items.length) { setPopoverKb(key === 'Home' ? 0 : items.length - 1); e.preventDefault(); return true; }
+    return false;
+  }
+  if (key === 'Enter' || key === ' ') {
+    const pop = $('#active-popover'); const items = pop ? $$('.pop-item:not([disabled])', pop) : [];
+    const idx = state.popover.kb;
+    if (items.length && idx >= 0 && idx < items.length) { e.preventDefault(); items[idx].click(); return true; }
+    return false;
+  }
+  if (key === 'Tab') { closePopovers(); return false; }
+  return false;
+}
+
+/* ---------- Unified custom select (button trigger + layered listbox menu) ---------- */
+const SELECT_REGISTRY = Object.create(null);
+function selectOptionOf(cfg, value) {
+  const val = String(value == null ? '' : value);
+  const options = cfg.options || [];
+  return options.find(o => String(o.value == null ? '' : o.value) === val) || options[0] || { value: '', label: '' };
+}
+function selectLabelOf(cfg, opt) {
+  if (typeof cfg.triggerLabel === 'function') return cfg.triggerLabel(opt);
+  if (cfg.triggerLabel != null) return cfg.triggerLabel;
+  return opt.label != null ? opt.label : (opt.title != null ? opt.title : String(opt.value == null ? '' : opt.value));
+}
+function selectFieldHtml(cfg) {
+  SELECT_REGISTRY[cfg.id] = cfg;
+  const opt = selectOptionOf(cfg, cfg.value);
+  const label = selectLabelOf(cfg, opt);
+  const inputId = cfg.inputId || cfg.id;
+  const cls = ('dd-trigger ' + (cfg.className || '')).trim();
+  return `<input type="hidden" id="${esc(inputId)}" value="${esc(cfg.value == null ? '' : cfg.value)}"><button type="button" class="${esc(cls)}" id="${esc(inputId)}-trigger" data-action="select-open" data-select-id="${esc(cfg.id)}" aria-haspopup="listbox" aria-expanded="false" aria-label="${esc((cfg.title ? cfg.title + '：' : '') + label)}" title="${esc(opt.desc ? label + ' · ' + opt.desc : label)}"><span class="dd-value">${esc(label)}</span><span class="dd-chev">${icon('chevron-down', 14)}</span></button>`;
+}
+function syncSelectValue(id, value) {
+  const cfg = SELECT_REGISTRY[id]; if (!cfg) return;
+  cfg.value = value;
+  const opt = selectOptionOf(cfg, value);
+  const label = selectLabelOf(cfg, opt);
+  const input = cfg.inputId ? document.getElementById(cfg.inputId) : null;
+  if (input) input.value = String(value == null ? '' : value);
+  const triggers = []; $$('[data-select-id]').forEach(el => { if (el.dataset.selectId === id) triggers.push(el); });
+  triggers.forEach(el => {
+    const val = el.querySelector('.dd-value'); if (val) val.textContent = label;
+    el.title = opt.desc ? label + ' · ' + opt.desc : label;
+    el.setAttribute('aria-label', (cfg.title ? cfg.title + '：' : '') + label);
+  });
+}
+function selectMenuHtml(cfg) {
+  const current = selectOptionOf(cfg, cfg.value);
+  const cur = String(current.value == null ? '' : current.value);
+  const items = (cfg.options || []).map((o, i) => {
+    const val = String(o.value == null ? '' : o.value);
+    const active = val === cur;
+    const title = o.title != null ? o.title : (o.label != null ? o.label : val);
+    const ic = o.icon ? `<span class="pi-ic">${icon(o.icon, 15)}</span>` : '';
+    const sub = o.desc ? `<span class="pi-sub">${esc(o.desc)}</span>` : '';
+    return `<button type="button" class="pop-item${o.icon ? '' : ' simple'}${active ? ' active' : ''}" role="option" aria-selected="${active ? 'true' : 'false'}" data-action="select-pick" data-select-id="${esc(cfg.id)}" data-value="${esc(val)}" data-idx="${i}">${ic}<span class="pi-main"><span class="pi-title">${esc(title)}</span>${sub}</span><span class="pi-check">${active ? icon('check', 15) : ''}</span></button>`;
+  }).join('');
+  const head = cfg.title ? `<div class="pop-head">${esc(cfg.title)}</div>` : '';
+  const hint = cfg.menuHint ? `<div class="pop-note">${icon('info', 12)}<span>${esc(cfg.menuHint)}</span></div>` : '';
+  return `${head}<div class="pop-options" role="listbox" aria-label="${esc(cfg.title || '')}">${items}</div>${hint}`;
+}
+function openSelectMenu(anchor) {
+  const cfg = SELECT_REGISTRY[anchor.dataset.selectId]; if (!cfg) return;
+  openPopover(anchor, selectMenuHtml(cfg), {
+    className: 'select-menu ' + (cfg.menuClass || ''), align: cfg.align || 'right',
+    matchWidth: !!cfg.matchWidth, width: cfg.menuWidth || null, minWidth: cfg.menuMinWidth || null, maxWidth: cfg.menuMaxWidth || null,
+  });
+}
+function pickSelectOption(id, value) {
+  const cfg = SELECT_REGISTRY[id]; if (!cfg) { closePopovers(); return; }
+  const prev = String(cfg.value == null ? '' : cfg.value), next = String(value == null ? '' : value);
+  const anchor = state.popover && state.popover.anchor;
+  closePopovers();
+  if (anchor && document.body.contains(anchor)) { try { anchor.focus({ preventScroll: true }); } catch (e) {} }
+  if (prev === next) return;
+  syncSelectValue(id, value);
+  if (typeof cfg.onSelect === 'function') { try { cfg.onSelect(value, cfg); } catch (e) { dbg('select onSelect failed', e); } }
+}
+
+function popCheck(active) { return `<span class="pi-check">${active ? icon('check', 15) : ''}</span>`; }
+function popNote(html, withIcon) { return `<div class="pop-note">${withIcon ? icon('info', 12) : ''}<span>${html}</span></div>`; }
 function openProjectMenu(anchor) {
   const projects = state.projects || []; const ws = state.workspace;
-  const items = projects.map(p => `<button class="pop-item ${p.path === ws ? 'active' : ''}" data-action="pick-project" data-path="${esc(p.path)}"><span class="pi-ic">${icon('folder', 15)}</span><span class="pi-main"><span class="pi-title">${esc(p.name)}</span><span class="pi-sub">${esc(p.path)}</span></span>${p.path === ws ? `<span class="pi-check">${icon('check', 15)}</span>` : ''}</button>`).join('');
-  openPopover(anchor, `<div class="pop-head">切换工作区</div>${items || '<div class="mp-empty">还没有添加项目</div>'}<div class="pop-sep"></div><div class="pop-foot"><button class="pop-item" data-action="open-workspace-picker"><span class="pi-ic">${icon('folder-open', 15)}</span><span class="pi-main"><span class="pi-title">打开其他文件夹…</span><span class="pi-sub">浏览磁盘并添加新工作区</span></span></button></div>`);
+  const items = projects.map(p => { const active = samePath(p.path, ws); return `<button type="button" class="pop-item ${active ? 'active' : ''}" role="menuitemradio" aria-checked="${active ? 'true' : 'false'}" data-action="pick-project" data-path="${esc(p.path)}" title="${esc(p.path)}"><span class="pi-ic">${icon('folder', 15)}</span><span class="pi-main"><span class="pi-title">${esc(p.name)}</span><span class="pi-sub">${esc(p.path)}</span></span>${popCheck(active)}</button>`; }).join('');
+  openPopover(anchor, `<div class="pop-head">切换工作区</div>${items || '<div class="mp-empty">还没有添加项目</div>'}<div class="pop-sep"></div><div class="pop-foot"><button type="button" class="pop-item" role="menuitem" data-action="open-workspace-picker"><span class="pi-ic">${icon('folder-open', 15)}</span><span class="pi-main"><span class="pi-title">打开其他文件夹…</span><span class="pi-sub">浏览磁盘并添加新工作区</span></span>${popCheck(false)}</button></div>`, { matchWidth: true, className: 'project-menu', role: 'menu' });
 }
 function modeMenuHtml(tab) {
-  return `<div class="pop-head">权限模式</div>` + PERM_MODES.map(m => `<button class="pop-item ${tab.permissionMode === m.id ? 'active' : ''}" data-action="pick-mode" data-mode="${m.id}"><span class="pi-ic">${icon(m.icon, 15)}</span><span class="pi-main"><span class="pi-title">${esc(m.label)}</span><span class="pi-sub">${esc(m.desc)}</span></span>${tab.permissionMode === m.id ? `<span class="pi-check">${icon('check', 15)}</span>` : ''}</button>`).join('') + (tab.runtimeAlive && tab.initSeen ? `<div class="pop-sep"></div><div class="mp-head" style="font-weight:500;letter-spacing:0;text-transform:none;line-height:1.5">切换会立即作用于当前会话，并在下一次工具调用时生效。</div>` : '');
+  return `<div class="pop-head">权限模式</div>` + PERM_MODES.map(m => { const active = tab.permissionMode === m.id; return `<button type="button" class="pop-item ${active ? 'active' : ''}" role="menuitemradio" aria-checked="${active ? 'true' : 'false'}" data-action="pick-mode" data-mode="${m.id}"><span class="pi-ic">${icon(m.icon, 15)}</span><span class="pi-main"><span class="pi-title">${esc(m.label)}</span><span class="pi-sub">${esc(m.desc)}</span></span>${popCheck(active)}</button>`; }).join('') + (tab.runtimeAlive && tab.initSeen ? `<div class="pop-sep"></div>${popNote('切换会立即作用于当前会话，并在下一次工具调用时生效。')}` : '');
 }
 function shortActualModel(m) { if (!m) return ''; return String(m).length > 42 ? String(m).slice(0, 41) + '…' : String(m); }
 function modelMenuHtml(tab) {
   const cur = tab.model || '';
-  let html = `<div class="pop-head">模型</div><button class="pop-item ${cur === '' ? 'active' : ''}" data-action="pick-model" data-model=""><span class="pi-ic">${icon('sparkles', 15)}</span><span class="pi-main"><span class="pi-title">跟随设置</span><span class="pi-sub">${esc((state.settings.defaultModel || state.defaultModel) ? modelShortName(state.settings.defaultModel || state.defaultModel) + (state.settings.defaultModel ? ' · Studio 默认' : ' · 当前默认') : '使用 Claude Code 默认模型')}</span></span>${cur === '' ? `<span class="pi-check">${icon('check', 15)}</span>` : ''}</button><div class="pop-sep"></div>`;
+  let html = `<div class="pop-head">模型</div><button type="button" class="pop-item ${cur === '' ? 'active' : ''}" role="menuitemradio" aria-checked="${cur === '' ? 'true' : 'false'}" data-action="pick-model" data-model=""><span class="pi-ic">${icon('sparkles', 15)}</span><span class="pi-main"><span class="pi-title">跟随设置</span><span class="pi-sub">${esc((state.settings.defaultModel || state.defaultModel) ? modelShortName(state.settings.defaultModel || state.defaultModel) + (state.settings.defaultModel ? ' · Studio 默认' : ' · 当前默认') : '使用 Claude Code 默认模型')}</span></span>${popCheck(cur === '')}</button><div class="pop-sep"></div>`;
   html += (state.modelPicker || []).map(o => {
     const active = cur === o.model; const sub = o.model === state.defaultModel ? '当前默认 · ' + (o.description || '') : (o.description || o.model);
-    return `<button class="pop-item ${active ? 'active' : ''}" data-action="pick-model" data-model="${esc(o.model)}"><span class="pi-ic">${icon('cpu', 15)}</span><span class="pi-main"><span class="pi-title">${esc(o.label)}</span><span class="pi-sub">${esc(sub)}</span></span>${active ? `<span class="pi-check">${icon('check', 15)}</span>` : ''}</button>`;
+    return `<button type="button" class="pop-item ${active ? 'active' : ''}" role="menuitemradio" aria-checked="${active ? 'true' : 'false'}" data-action="pick-model" data-model="${esc(o.model)}"><span class="pi-ic">${icon('cpu', 15)}</span><span class="pi-main"><span class="pi-title">${esc(o.label)}</span><span class="pi-sub">${esc(sub)}</span></span>${popCheck(active)}</button>`;
   }).join('');
-  html += `<div class="pop-sep"></div><div class="mp-head" style="font-weight:500;letter-spacing:0;text-transform:none">实际模型：${esc(shortActualModel(tab.modelResolved || state.settings.defaultModel || state.defaultModel) || '由 Claude Code 决定')}</div>`;
+  html += `<div class="pop-sep"></div>${popNote('实际模型：' + esc(shortActualModel(tab.modelResolved || state.settings.defaultModel || state.defaultModel) || '由 Claude Code 决定'))}`;
   return html;
 }
 
 function effortMenuHtml(tab) {
   const cur = tab.effort || 'default';
-  return `<div class="pop-head">模型思考强度</div>` + EFFORT_LEVELS.map(o => `<button class="pop-item ${cur === o.id ? 'active' : ''}" data-action="pick-effort" data-effort="${o.id}"><span class="pi-ic">${icon(o.id === 'default' ? 'sparkles' : 'brain', 15)}</span><span class="pi-main"><span class="pi-title">${esc(o.long)}</span><span class="pi-sub">${esc(o.desc)}</span></span>${cur === o.id ? `<span class="pi-check">${icon('check', 15)}</span>` : ''}</button>`).join('') + `<div class="pop-sep"></div><div class="mp-head" style="font-weight:500;letter-spacing:0;text-transform:none;line-height:1.55">${icon('info', 12)} 只影响当前会话：运行中会通过控制协议立即切换；否则在下一条消息启动时生效。</div>`;
+  return `<div class="pop-head">模型思考强度</div>` + EFFORT_LEVELS.map(o => { const active = cur === o.id; return `<button type="button" class="pop-item ${active ? 'active' : ''}" role="menuitemradio" aria-checked="${active ? 'true' : 'false'}" data-action="pick-effort" data-effort="${o.id}"><span class="pi-ic">${icon(o.id === 'default' ? 'sparkles' : 'brain', 15)}</span><span class="pi-main"><span class="pi-title">${esc(o.long)}</span><span class="pi-sub">${esc(o.desc)}</span></span>${popCheck(active)}</button>`; }).join('') + `<div class="pop-sep"></div>${popNote('只影响当前会话：运行中会通过控制协议立即切换；否则在下一条消息启动时生效。', true)}`;
 }
 function contextMenuHtml(tab) {
   const cur = tab.contextLength || '';
   const curWin = (typeof contextWindowForTab === 'function') ? contextWindowForTab(tab) : 0;
-  return `<div class="pop-head">上下文长度（有效窗口）</div>` + CONTEXT_LENGTHS.map(o => `<button class="pop-item ${cur === o.id ? 'active' : ''}" data-action="pick-context" data-context="${o.id}"><span class="pi-ic">${icon(o.id === '' ? 'sparkles' : 'layers', 15)}</span><span class="pi-main"><span class="pi-title">${esc(o.long)}</span><span class="pi-sub">${esc(o.desc)}${o.window ? ' · ' + fmtFull(o.window) + ' tokens' : ''}</span></span>${cur === o.id ? `<span class="pi-check">${icon('check', 15)}</span>` : ''}</button>`).join('') + `<div class="pop-sep"></div><div class="mp-head" style="font-weight:500;letter-spacing:0;text-transform:none;line-height:1.55">${icon('info', 12)} 通过 Claude Code 的 --autocompact 设定有效窗口（当前 ${fmtFull(curWin)} tokens），上下文占用环按此窗口计算；运行中修改将在下一条消息生效。</div>`;
+  return `<div class="pop-head">上下文长度（有效窗口）</div>` + CONTEXT_LENGTHS.map(o => { const active = cur === o.id; return `<button type="button" class="pop-item ${active ? 'active' : ''}" role="menuitemradio" aria-checked="${active ? 'true' : 'false'}" data-action="pick-context" data-context="${o.id}"><span class="pi-ic">${icon(o.id === '' ? 'sparkles' : 'layers', 15)}</span><span class="pi-main"><span class="pi-title">${esc(o.long)}</span><span class="pi-sub">${esc(o.desc)}${o.window ? ' · ' + fmtFull(o.window) + ' tokens' : ''}</span></span>${popCheck(active)}</button>`; }).join('') + `<div class="pop-sep"></div>${popNote('通过 Claude Code 的 --autocompact 设定有效窗口（当前 ' + fmtFull(curWin) + ' tokens），上下文占用环按此窗口计算；运行中修改将在下一条消息生效。', true)}`;
 }
 
 /* ---------- Modal framework ---------- */
 function openModal(opts) {
-  closeModal(true);
+  closePopovers(); closeModal(true);
   const host = $('#modal-root'); if (!host) return null;
   const dismissible = opts.dismissible !== false;
   host.innerHTML = `<div class="modal-backdrop" data-modal-backdrop="1"><div class="modal ${opts.className || ''}" role="dialog" aria-modal="true">${opts.html}</div></div>`;
@@ -55,10 +236,11 @@ function openModal(opts) {
   return box;
 }
 function closeModal(force) {
-  const m = state.modalOpen; if (!m) { const h = $('#modal-root'); if (force && h) h.innerHTML = ''; return; }
+  const m = state.modalOpen; if (!m) { closePopovers(); const h = $('#modal-root'); if (force && h) h.innerHTML = ''; return; }
   if (!force && !m.dismissible) return;
   if (!force && m.beforeClose) { try { if (m.beforeClose() === false) return; } catch (e) { dbg('beforeClose error', e); } }
   state.modalOpen = null;
+  closePopovers();
   const host = $('#modal-root'); if (host) host.innerHTML = '';
   if (m.onClose) { try { m.onClose(); } catch (e) {} }
 }
@@ -136,6 +318,7 @@ function renderPermissionHost() {
   const host = $('#permission-host'); if (!host) return;
   const tab = activeTab();
   if (tab && tab.permissions && tab.permissions.length) {
+    closePopovers();
     const p = tab.permissions[0]; const total = tab.permissions.length; const d = describeTool({ name: p.toolName, input: p.input || {} });
     const desc = p.description || d.sub || d.title;
     const sugg = permSuggestText(p);
@@ -217,17 +400,24 @@ const SHORTCUTS = [
 ];
 function openSettings(initialTab) {
   const s = state.settings; const cli = state.claude || {}; const paths = state.paths || {};
-  const modelOpts = `<option value="">跟随 Claude Code 设置${state.defaultModel ? '（' + esc(modelShortName(state.defaultModel)) + '）' : ''}</option>` + (state.modelPicker || []).map(o => `<option value="${esc(o.model)}" ${s.defaultModel === o.model ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
-  const effortOpts = [['default', '跟随 Claude 设置'], ['low', '低 · 快速'], ['medium', '中 · 均衡'], ['high', '高 · 深入'], ['xhigh', '超高'], ['max', '最高']].map(o => `<option value="${o[0]}" ${s.effort === o[0] ? 'selected' : ''}>${esc(o[1])}</option>`).join('');
-  const contextOpts = CONTEXT_LENGTHS.map(o => `<option value="${o.id}" ${String(s.contextLength == null ? '' : s.contextLength) === o.id ? 'selected' : ''}>${esc(o.long)}</option>`).join('');
-  const modeOpts = PERM_MODES.map(m => `<option value="${m.id}" ${s.defaultPermissionMode === m.id ? 'selected' : ''}>${esc(m.label)} — ${esc(m.desc)}</option>`).join('');
+  const zoomOptions = [0.8, 0.9, 1.0, 1.1, 1.2, 1.3].map(z => ({ value: String(z), label: Math.round(z * 100) + '%' }));
+  const modeOptions = PERM_MODES.map(m => ({ value: m.id, label: m.label, title: m.label, desc: m.desc, icon: m.icon }));
+  const modelOptions = [{ value: '', label: '跟随 Claude Code 设置', title: '跟随 Claude Code 设置', desc: state.defaultModel ? '使用 Claude Code 配置（' + modelShortName(state.defaultModel) + '）' : '使用 Claude Code 自身的默认模型', icon: 'sparkles' }]
+    .concat((state.modelPicker || []).map(o => ({ value: o.model, label: o.label, title: o.label, desc: (o.model === state.defaultModel ? '当前默认 · ' : '') + (o.description || o.model), icon: 'cpu' })));
+  const effortOptions = EFFORT_LEVELS.map(o => ({ value: o.id, label: o.id === 'default' ? '跟随 Claude 设置' : o.long, title: o.long, desc: o.desc, icon: o.id === 'default' ? 'sparkles' : 'brain' }));
+  const contextOptions = CONTEXT_LENGTHS.map(o => ({ value: o.id, label: o.long, title: o.long, desc: o.desc + (o.window ? ' · ' + fmtFull(o.window) + ' tokens' : ''), icon: o.id === '' ? 'sparkles' : 'layers' }));
+  const zoomSelect = selectFieldHtml({ id: 'set-zoom', inputId: 'set-zoom', title: '界面缩放', options: zoomOptions, value: String(s.zoom || 1), className: 'set-select', align: 'right', matchWidth: true, onSelect: (v) => applyZoom(parseFloat(v)) });
+  const modeSelect = selectFieldHtml({ id: 'set-default-mode', inputId: 'set-default-mode', title: '默认权限模式', options: modeOptions, value: s.defaultPermissionMode, className: 'set-select', align: 'right', menuWidth: 320, onSelect: (v) => { saveSettingsNow({ defaultPermissionMode: v }); const tab = activeTab(); if (tab && !tab.items.length && !tab.runtimeAlive) { tab.permissionMode = v; renderAllChrome(); } } });
+  const modelSelect = selectFieldHtml({ id: 'set-default-model', inputId: 'set-default-model', title: '默认模型', options: modelOptions, value: s.defaultModel, className: 'set-select', align: 'right', menuWidth: 320, triggerLabel: (o) => o.value ? modelShortName(o.value) : '跟随 Claude Code 设置', onSelect: (v) => { saveSettingsNow({ defaultModel: v }); renderAllChrome(); } });
+  const effortSelect = selectFieldHtml({ id: 'set-effort', inputId: 'set-effort', title: '默认思考强度', options: effortOptions, value: s.effort, className: 'set-select', align: 'right', menuWidth: 320, onSelect: (v) => { saveSettingsNow({ effort: v }); const tab = activeTab(); if (tab && !tab.effortExplicit) { tab.effort = v; if (tab.runtimeAlive) tab.needsRestart = true; renderAllChrome(); } } });
+  const contextSelect = selectFieldHtml({ id: 'set-context-length', inputId: 'set-context-length', title: '默认上下文长度', options: contextOptions, value: s.contextLength, className: 'set-select', align: 'right', menuWidth: 320, onSelect: (v) => { saveSettingsNow({ contextLength: v }); const tab = activeTab(); if (tab && !tab.contextLengthExplicit) { tab.contextLength = v; if (tab.runtimeAlive) tab.needsRestart = true; renderAllChrome(); } } });
   const shortcuts = SHORTCUTS;
   const html = `${modalHeadHtml('设置', '个性化你的 Claude Code Studio', 'sliders', '', true)}
     <div class="settings-tabs"><button class="stab active" data-stab="look">${icon('sun', 14)}外观</button><button class="stab" data-stab="chat">${icon('message', 14)}对话</button><button class="stab" data-stab="about">${icon('info', 14)}关于与快捷键</button></div>
     <div class="modal-body">
       <div class="set-pane" data-pane="look">
         ${settingRowHtml('主题', '三套主题：暖色黑曜石、静谧深海与暖纸浅色，一键切换。', segSettingHtml('theme', [['dark', '黑曜石', 'moon'], ['midnight', '深海', 'waves'], ['light', '暖纸', 'sun']], s.theme))}
-        ${settingRowHtml('界面缩放', 'Ctrl + = 放大、Ctrl + - 缩小、Ctrl + 0 重置；只影响本机显示。', `<select class="set-select" id="set-zoom">${[0.8, 0.9, 1.0, 1.1, 1.2, 1.3].map(z => `<option value="${z}" ${Math.abs(Number(s.zoom || 1) - z) < 0.01 ? 'selected' : ''}>${Math.round(z * 100)}%</option>`).join('')}</select>`)}
+        ${settingRowHtml('界面缩放', 'Ctrl + = 放大、Ctrl + - 缩小、Ctrl + 0 重置；只影响本机显示。', zoomSelect)}
         ${settingRowHtml('侧边栏', '显示会话历史与工作区切换。快捷键 Ctrl+B。', switchHtml('sidebarVisible', s.sidebarVisible !== false))}
         ${settingRowHtml('右侧检查器', '实时查看上下文用量、项目文件与 Git 变更。快捷键 Ctrl+J。', switchHtml('inspectorVisible', s.inspectorVisible !== false))}
         ${settingRowHtml('检查器默认页', '打开右侧面板时优先显示的标签。', `<div class="seg">${[['overview', '概览', 'layers'], ['files', '文件', 'folder'], ['changes', '变更', 'git-branch']].map(o => `<button class="${s.inspectorTab === o[0] ? 'active' : ''}" data-set-inspector-tab="${o[0]}">${icon(o[2], 13)}${o[1]}</button>`).join('')}</div>`)}
@@ -238,10 +428,10 @@ function openSettings(initialTab) {
         ${settingRowHtml('自动跟随最新输出', '当时间线位于底部时，新内容到达后自动滚动。', switchHtml('autoScroll', s.autoScroll !== false))}
         ${settingRowHtml('显示每轮完成摘要', '在每轮结束时显示轮次、耗时与成本。', switchHtml('showTurnSummary', s.showTurnSummary !== false))}
         ${settingRowHtml('权限提示音', '收到权限审批请求时播放一声轻提示。', switchHtml('soundOnPermission', !!s.soundOnPermission))}
-        ${settingRowHtml('默认权限模式', '新会话的初始权限策略，可在会话中随时切换。', `<select class="set-select" id="set-default-mode">${modeOpts}</select>`)}
-        ${settingRowHtml('默认模型', '“跟随设置”使用 Claude Code 自身配置；新会话默认使用这里选择的模型。', `<select class="set-select" id="set-default-model">${modelOpts}</select>`)}
-        ${settingRowHtml('默认思考强度', '新会话的初始思考强度（低 / 中 / 高 / 超高 / 最高）；也可在输入框随时切换。', `<select class="set-select" id="set-effort">${effortOpts}</select>`)}
-        ${settingRowHtml('默认上下文长度', '新会话的有效上下文窗口（通过 --autocompact 设定）；也可在输入框随时切换。', `<select class="set-select" id="set-context-length">${contextOpts}</select>`)}
+        ${settingRowHtml('默认权限模式', '新会话的初始权限策略，可在会话中随时切换。', modeSelect)}
+        ${settingRowHtml('默认模型', '“跟随设置”使用 Claude Code 自身配置；新会话默认使用这里选择的模型。', modelSelect)}
+        ${settingRowHtml('默认思考强度', '新会话的初始思考强度（低 / 中 / 高 / 超高 / 最高）；也可在输入框随时切换。', effortSelect)}
+        ${settingRowHtml('默认上下文长度', '新会话的有效上下文窗口（通过 --autocompact 设定）；也可在输入框随时切换。', contextSelect)}
         ${settingRowHtml('发送快捷键', '选择 Enter 或 Ctrl+Enter 发送消息；Shift+Enter 始终换行。', segSettingHtml('send-key', [['enter', 'Enter 发送'], ['ctrl-enter', 'Ctrl+Enter 发送']], s.sendKey || 'enter'))}
       </div>
       <div class="set-pane hidden" data-pane="about">
@@ -265,17 +455,17 @@ function openSettings(initialTab) {
       box.addEventListener('click', (e) => {
         const stab = e.target.closest('.stab'); if (stab) { showTab(stab.dataset.stab); return; }
         const sw = e.target.closest('[data-toggle-setting]'); if (sw) {
-          const key = sw.dataset.toggleSetting; const next = !state.settings[key]; saveSettingsSoon({ [key]: next });
+          const key = sw.dataset.toggleSetting; const next = !state.settings[key]; saveSettingsNow({ [key]: next });
           sw.classList.toggle('on', next); sw.setAttribute('aria-checked', next ? 'true' : 'false'); applyLayout(); applyTheme();
           const t = activeTab(); if (t && (key === 'showThinking' || key === 'expandThinking')) renderTimeline(t, false);
           return;
         }
         const seg = e.target.closest('[data-set-theme],[data-set-mode],[data-set-send-key],[data-set-inspector-tab]'); if (seg) {
           const ds = seg.dataset;
-          if (ds.setTheme) { saveSettingsSoon({ theme: ds.setTheme }); applyTheme(); }
-          else if (ds.setMode) { saveSettingsSoon({ defaultPermissionMode: ds.setMode }); const t = activeTab(); if (t && !t.items.length && !t.runtimeAlive) { t.permissionMode = ds.setMode; renderAllChrome(); } }
-          else if (ds.setSendKey) { saveSettingsSoon({ sendKey: ds.setSendKey }); }
-          else if (ds.setInspectorTab) { saveSettingsSoon({ inspectorTab: ds.setInspectorTab }); renderInspector(); }
+          if (ds.setTheme) { saveSettingsNow({ theme: ds.setTheme }); applyTheme(); }
+          else if (ds.setMode) { saveSettingsNow({ defaultPermissionMode: ds.setMode }); const t = activeTab(); if (t && !t.items.length && !t.runtimeAlive) { t.permissionMode = ds.setMode; renderAllChrome(); } }
+          else if (ds.setSendKey) { saveSettingsNow({ sendKey: ds.setSendKey }); }
+          else if (ds.setInspectorTab) { saveSettingsNow({ inspectorTab: ds.setInspectorTab }); renderInspector(); }
           $$('button', seg.parentElement).forEach(b => b.classList.toggle('active', b === seg));
           return;
         }
@@ -290,14 +480,6 @@ function openSettings(initialTab) {
           else if (sa.dataset.settingsAction === 'open-memory') openMemoryEditor('project');
           else if (sa.dataset.settingsAction === 'open-prompts') openPromptVault();
         }
-      });
-      box.addEventListener('change', (e) => {
-        const t = e.target;
-        if (t.id === 'set-default-mode') { saveSettingsSoon({ defaultPermissionMode: t.value }); const tab = activeTab(); if (tab && !tab.items.length && !tab.runtimeAlive) { tab.permissionMode = t.value; renderAllChrome(); } }
-        else if (t.id === 'set-default-model') { saveSettingsSoon({ defaultModel: t.value }); const tab = activeTab(); renderAllChrome(); }
-        else if (t.id === 'set-effort') { saveSettingsSoon({ effort: t.value }); const tab = activeTab(); if (tab && !tab.items.length && !tab.runtimeAlive) { tab.effort = t.value; renderAllChrome(); } }
-        else if (t.id === 'set-context-length') { saveSettingsSoon({ contextLength: t.value }); const tab = activeTab(); if (tab && !tab.items.length && !tab.runtimeAlive) { tab.contextLength = t.value; renderAllChrome(); } }
-        else if (t.id === 'set-zoom') { applyZoom(parseFloat(t.value)); }
       });
       showTab(initialTab || 'look');
     },

@@ -95,6 +95,7 @@ async function copyDiagnosticsReport() {
   }
 }
 function openPalette(prefill) {
+  closePopovers();
   const host = $('#modal-root'); if (!host) return;
   const all = buildPaletteItems(); let filtered = []; let active = 0;
   host.innerHTML = `<div class="modal-backdrop" data-modal-backdrop="1"><div class="palette" role="dialog" aria-modal="true"><div class="palette-input">${icon('search', 18)}<input id="palette-q" type="text" spellcheck="false" autocomplete="off" placeholder="搜索操作、会话、模型或斜杠命令…" value="${esc(prefill || '')}"><kbd>Esc</kbd></div><div class="palette-list" id="palette-list"></div></div></div>`;

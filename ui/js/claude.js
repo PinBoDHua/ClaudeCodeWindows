@@ -534,7 +534,7 @@ function setEffort(tab, level) {
   if (!EFFORT_LEVELS.some(x => x.id === level)) level = 'default';
   const prev = tab.effort || 'default';
   if (prev === level) return;
-  tab.effort = level;
+  tab.effort = level; tab.effortExplicit = true;
   // Hot-switch only works when the running process was started with our effort overlay
   // (otherwise CLAUDE_CODE_EFFORT_LEVEL from the user's settings.json wins); otherwise
   // relaunch with --effort on the next message.
@@ -551,19 +551,19 @@ function setEffort(tab, level) {
   const when = hot ? '，对当前任务立即生效' : (tab.needsRestart ? '，将在下一条消息生效' : '');
   toast(`思考强度已设为「${info.long}」${when}`, 'ok', { duration: 2300 });
   chromeSoon(tab);
-  saveSessionSoon(tab, 400);
+  saveSessionSoon(tab, 120);
 }
 function setContextLength(tab, id) {
   if (!tab) return;
   const preset = contextLengthInfo(id);
   if ((tab.contextLength || '') === preset.id) return;
-  tab.contextLength = preset.id;
+  tab.contextLength = preset.id; tab.contextLengthExplicit = true;
   if (tab.runtimeAlive) tab.needsRestart = true;
   const busySubs = (typeof hasRunningSubagents === 'function') && hasRunningSubagents(tab);
   const when = !tab.runtimeAlive ? '' : busySubs ? '，将在后台子代理结束后的下一条消息生效' : '，将在下一条消息生效';
   toast(preset.id ? `上下文长度已设为 ${preset.long}${when}` : `上下文长度已恢复为「自动（跟随模型）」${when}`, 'ok', { duration: 2800 });
   chromeSoon(tab);
-  saveSessionSoon(tab, 400);
+  saveSessionSoon(tab, 120);
 }
 function buildPromptText(text, atts) {
   let t = String(text || '').trim();

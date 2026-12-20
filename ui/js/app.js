@@ -6,6 +6,7 @@ async function bootApp() {
     state.settings = clampSettings(data.settings);
     state.projects = data.projects || []; state.sessions = data.sessions || []; state.claude = data.claude || { found: false };
     state.modelPicker = data.modelPicker || []; state.defaultModel = data.defaultModel || ''; state.paths = data.paths || {}; state.appVersion = data.appVersion || '0.1.0';
+    { const bv = $('#brand-ver'); if (bv) bv.textContent = 'v' + state.appVersion; }
     state.prompts = Array.isArray(data.prompts) ? data.prompts : [];
     let ws = state.settings.lastWorkspace || '';
     if (!ws) ws = (state.projects[0] && state.projects[0].path) || '';
@@ -39,7 +40,7 @@ function initEvents() {
     const mdLink = e.target.closest('a.md-link');
     if (mdLink) { e.preventDefault(); const href = mdLink.getAttribute('href'); if (href) openExternal(href); return; }
     const inPop = e.target.closest('#active-popover');
-    const menuToggle = e.target.closest('[data-action="project-menu"],[data-action="mode-menu"],[data-action="model-menu"],[data-action="effort-menu"],[data-action="context-menu"]');
+    const menuToggle = e.target.closest(POPOVER_TRIGGER_SEL);
     if (state.popover && !inPop && !menuToggle) closePopovers();
     const el = e.target.closest('[data-action]'); if (!el) return;
     handleAction(el, e);
@@ -72,7 +73,8 @@ function initEvents() {
   });
   bind('#win-min', () => hostCall('window', { action: 'minimize' }).catch(() => {}));
   bind('#win-max', () => hostCall('window', { action: 'maximize' }).catch(() => {}));
-  bind('#win-close', () => hostCall('window', { action: 'close' }).catch(() => {}));
+  bind('#win-close', async () => { try { if (typeof flushPendingSaves === 'function') await flushPendingSaves(); } catch (e) {} hostCall('window', { action: 'close' }).catch(() => {}); });
+  window.addEventListener('pagehide', () => { try { if (typeof flushPendingSaves === 'function') flushPendingSaves(); } catch (e) {} });
   bind('#btn-palette', () => openPalette());
   bind('#btn-theme', () => cycleTheme());
   bind('#btn-settings', () => openSettings());
@@ -96,6 +98,9 @@ function initEvents() {
       if (key === 'Escape') { e.preventDefault(); resolvePermission(tab, tab.permissions[0].requestId, 'deny'); return; }
       if (key === 'Enter' && !typing) { e.preventDefault(); resolvePermission(tab, tab.permissions[0].requestId, 'allow'); return; }
     }
+    if (state.popover && handlePopoverKeyDown(e)) return;
+    const popTrig = !state.popover && (key === 'ArrowDown' || key === 'ArrowUp') && target.closest ? target.closest(POPOVER_TRIGGER_SEL) : null;
+    if (popTrig) { e.preventDefault(); popTrig.click(); if (state.popover) showPopoverKb(key === 'ArrowUp'); return; }
     if (state.modalOpen) {
       if (key === 'Escape') { if (state.modalOpen.dismissible) { e.preventDefault(); closeModal(); } }
       return;
@@ -110,6 +115,7 @@ function initEvents() {
       return;
     }
     if (ctrl && !e.altKey) {
+      if (state.popover) closePopovers();
       const k = String(key).toLowerCase();
       if (e.code === 'Backquote' || key === '`') { e.preventDefault(); toggleTerminal(); return; }
       if (k === '=' || key === '+') { e.preventDefault(); stepZoom(1); return; }

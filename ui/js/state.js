@@ -103,6 +103,7 @@ function makeTab(opts) {
     items: [], status: 'empty', origin: 'studio', canResume: false, runtimeAlive: false, runtimePid: null, initSeen: false,
     model: '', modelResolved: '', permissionMode: state.settings.defaultPermissionMode || 'default',
     effort: state.settings.effort || 'default', contextLength: state.settings.contextLength || '',
+    effortExplicit: false, contextLengthExplicit: false,
     runtimeEffort: '', needsRestart: false, costBase: 0,
     usage: { cost: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, contextWindow: 0, contextTokens: 0, live: null, turns: 0, durationMs: 0 },
     tools: [], slashCommands: [], skills: [], agents: [], mcpServers: [], claudeVersion: '', outputStyle: '',
@@ -162,7 +163,9 @@ async function saveSession(tab) {
     tokens: { input: tab.usage.input || 0, output: tab.usage.output || 0, cacheRead: tab.usage.cacheRead || 0, cacheWrite: tab.usage.cacheWrite || 0 },
     contextWindow: tab.usage.contextWindow || 0, contextTokens: tab.usage.contextTokens || 0,
     live: tab.usage.live ? { input: tab.usage.live.input || 0, cacheRead: tab.usage.live.cacheRead || 0, cacheWrite: tab.usage.live.cacheWrite || 0, output: tab.usage.live.output || 0 } : null,
-    effort: tab.effort || 'default', contextLength: tab.contextLength || '', turns: tab.usage.turns || 0, durationMs: tab.usage.durationMs || 0,
+    effort: tab.effort || 'default', contextLength: tab.contextLength || '',
+    effortExplicit: !!tab.effortExplicit, contextLengthExplicit: !!tab.contextLengthExplicit,
+    turns: tab.usage.turns || 0, durationMs: tab.usage.durationMs || 0,
   };
   try {
     const clean = tab.items.map(itemForStorage);
@@ -176,10 +179,27 @@ async function saveSession(tab) {
     if (tab.savedAgain) { tab.savedAgain = false; saveSessionSoon(tab, 250); }
   }
 }
+function sendSettingsSave() {
+  clearTimeout(state._saveSettingsTimer); state._saveSettingsTimer = null;
+  return hostCall('save_settings', { settings: state.settings }).catch(e => dbg('save_settings failed', e && e.message));
+}
 function saveSettingsSoon(patch, delay = 250) {
   Object.assign(state.settings, patch || {});
   clearTimeout(state._saveSettingsTimer);
-  state._saveSettingsTimer = setTimeout(() => {
-    hostCall('save_settings', { settings: state.settings }).catch(e => dbg('save_settings failed', e && e.message));
-  }, delay);
+  state._saveSettingsTimer = setTimeout(sendSettingsSave, delay);
+}
+/** Persists a discrete settings change right away so it survives an immediate app exit. */
+function saveSettingsNow(patch) {
+  Object.assign(state.settings, patch || {});
+  return sendSettingsSave();
+}
+/** Flushes any debounced settings / session writes before the window closes. */
+async function flushPendingSaves() {
+  const jobs = [];
+  if (state._saveSettingsTimer) jobs.push(sendSettingsSave());
+  for (const id of state.tabOrder) {
+    const t = state.tabs[id];
+    if (t && !t.closed && t.saveTimer) { clearTimeout(t.saveTimer); t.saveTimer = null; if (t.items && t.items.length) jobs.push(saveSession(t)); }
+  }
+  try { await Promise.all(jobs); } catch (e) {}
 }

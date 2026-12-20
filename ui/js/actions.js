@@ -38,7 +38,7 @@ async function applyZoom(factor, opts) {
   opts = opts || {}; const z = Math.round(Math.min(1.3, Math.max(0.8, Number(factor) || 1)) * 10) / 10;
   try { await hostCall('set_zoom', { factor: z }); } catch (e) {}
   if (opts.persist !== false) saveSettingsSoon({ zoom: z });
-  const sel = $('#set-zoom'); if (sel) sel.value = String(z);
+  if (typeof syncSelectValue === 'function') syncSelectValue('set-zoom', String(z));
   if (opts.toast !== false) toast('界面缩放 ' + Math.round(z * 100) + '%', 'info', { duration: 1200 });
 }
 function stepZoom(dir) {
@@ -68,14 +68,22 @@ function normalizeLoadedItem(it) {
 function tabFromDoc(doc) {
   const m = doc.meta || {}; const isNative = m.source === 'claude'; const rawItems = Array.isArray(doc.items) ? doc.items : [];
   const items = rawItems.map(normalizeLoadedItem);
+  // Per-session effort / context length: an explicit choice made for that session wins;
+  // otherwise (native Claude sessions, older Studio sessions, or sessions left on the
+  // "follow Claude Code" value) the current Studio defaults apply.
+  const savedEffort = (typeof m.effort === 'string' && EFFORT_LEVELS.some(e => e.id === m.effort)) ? m.effort : '';
+  const savedCtx = (m.contextLength != null && CONTEXT_LENGTHS.some(c => c.id === String(m.contextLength))) ? String(m.contextLength) : null;
+  const effortExplicit = (m.effortExplicit === true || (m.effortExplicit == null && !!savedEffort && savedEffort !== 'default')) && !!savedEffort;
+  const ctxExplicit = (m.contextLengthExplicit === true || (m.contextLengthExplicit == null && savedCtx != null && savedCtx !== '')) && savedCtx != null;
+  const effort = effortExplicit ? savedEffort : (state.settings.effort || 'default');
+  const contextLength = ctxExplicit ? savedCtx : (state.settings.contextLength || '');
   if (!items.some(i => i.kind === 'tool')) { /* nothing */ }
   const tk = m.tokens || {};
   const origin = (m.origin === 'claude' || isNative) ? 'claude' : 'studio';
   const tab = makeTab({
     id: m.id, title: m.title || '未命名会话', cwd: m.cwd || '', createdAt: m.createdAt || Date.now(), updatedAt: m.updatedAt || m.savedAt || Date.now(),
     items, status: 'idle', origin, autoTitle: false, kind: 'loaded', canResume: true, saved: !isNative,
-    modelResolved: m.model || '', effort: (m.effort && EFFORT_LEVELS.some(e => e.id === m.effort)) ? m.effort : (state.settings.effort || 'default'),
-    contextLength: (m.contextLength != null && CONTEXT_LENGTHS.some(c => c.id === String(m.contextLength))) ? String(m.contextLength) : '',
+    modelResolved: m.model || '', effort, contextLength, effortExplicit, contextLengthExplicit: ctxExplicit,
     usage: {
       cost: m.cost == null ? null : (Number(m.cost) || 0), turns: Number(m.turns) || 0, contextWindow: Number(m.contextWindow) || 0,
       contextTokens: Number(m.contextTokens) || 0,
@@ -232,7 +240,8 @@ function sessionJsonSnapshot(tab) {
       tokens: { input: Number(u.input) || 0, output: Number(u.output) || 0, cacheRead: Number(u.cacheRead) || 0, cacheWrite: Number(u.cacheWrite) || 0 },
       contextWindow: Number(u.contextWindow) || 0, contextTokens: Number(u.contextTokens) || 0,
       live: u.live ? { input: Number(u.live.input) || 0, cacheRead: Number(u.live.cacheRead) || 0, cacheWrite: Number(u.live.cacheWrite) || 0, output: Number(u.live.output) || 0 } : null,
-      effort: tab.effort || 'default', contextLength: tab.contextLength || '', turns: Number(u.turns) || 0,
+      effort: tab.effort || 'default', contextLength: tab.contextLength || '',
+      effortExplicit: !!tab.effortExplicit, contextLengthExplicit: !!tab.contextLengthExplicit, turns: Number(u.turns) || 0,
       tools: Array.isArray(tab.tools) ? tab.tools : [], skills: Array.isArray(tab.skills) ? tab.skills : [],
       agents: Array.isArray(tab.agents) ? tab.agents : [], mcpServers: Array.isArray(tab.mcpServers) ? tab.mcpServers : [],
     },
@@ -295,12 +304,14 @@ function handleAction(el, e) {
     case 'pick-project': { const p = el.dataset.path; closePopovers(); setWorkspace(p, true); break; }
     case 'open-workspace-picker': closePopovers(); openWorkspacePicker({ onSelect: (p) => setWorkspace(p, true) }); break;
     case 'pick-workspace': openWorkspacePicker({ onSelect: (p) => setWorkspace(p, true) }); break;
-    case 'mode-menu': { const was = state.popover && state.popover.anchor === el; closePopovers(); if (!was && tab) openPopover(el, modeMenuHtml(tab)); break; }
-    case 'model-menu': { const was = state.popover && state.popover.anchor === el; closePopovers(); if (!was && tab) openPopover(el, modelMenuHtml(tab)); break; }
+    case 'select-open': { const was = state.popover && state.popover.anchor === el; closePopovers(); if (!was) openSelectMenu(el); break; }
+    case 'select-pick': { pickSelectOption(el.dataset.selectId, el.dataset.value == null ? '' : el.dataset.value); break; }
+    case 'mode-menu': { const was = state.popover && state.popover.anchor === el; closePopovers(); if (!was && tab) openPopover(el, modeMenuHtml(tab), { className: 'rich-menu', role: 'menu' }); break; }
+    case 'model-menu': { const was = state.popover && state.popover.anchor === el; closePopovers(); if (!was && tab) openPopover(el, modelMenuHtml(tab), { className: 'rich-menu', role: 'menu' }); break; }
     case 'pick-mode': { const m = el.dataset.mode; closePopovers(); if (tab) setPermissionMode(tab, m); break; }
     case 'pick-model': { const m = el.dataset.model || ''; closePopovers(); if (tab) setModel(tab, m); break; }
-    case 'effort-menu': { const was = state.popover && state.popover.anchor === el; closePopovers(); if (!was && tab) openPopover(el, effortMenuHtml(tab)); break; }
-    case 'context-menu': { const was = state.popover && state.popover.anchor === el; closePopovers(); if (!was && tab) openPopover(el, contextMenuHtml(tab)); break; }
+    case 'effort-menu': { const was = state.popover && state.popover.anchor === el; closePopovers(); if (!was && tab) openPopover(el, effortMenuHtml(tab), { className: 'rich-menu', role: 'menu' }); break; }
+    case 'context-menu': { const was = state.popover && state.popover.anchor === el; closePopovers(); if (!was && tab) openPopover(el, contextMenuHtml(tab), { className: 'rich-menu', role: 'menu' }); break; }
     case 'pick-effort': { const v = el.dataset.effort || 'default'; closePopovers(); if (tab) setEffort(tab, v); break; }
     case 'pick-context': { const v = el.dataset.context == null ? '' : el.dataset.context; closePopovers(); if (tab) setContextLength(tab, v); break; }
     case 'open-subagent-list': openSubagentList(); break;
@@ -309,7 +320,22 @@ function handleAction(el, e) {
     case 'send': triggerSendButton(); break;
     case 'attach-file': openFilePicker({ onPick: (f) => addAttachmentFromPath(f.path) }); break;
     case 'remove-att': if (tab) { tab.attachments.splice(parseInt(el.dataset.idx, 10), 1); updateComposerUI(); focusComposer(); } break;
-    case 'toggle-thinking': { if (!tab) break; const it = findItem(tab, el.dataset.id); if (!it) break; const nowOpen = !thinkingIsOpen(tab, it); tab.thinkingOpen.set(el.dataset.id, nowOpen); const card = el.closest('.thinking-card'); if (card) card.classList.toggle('open', nowOpen); if (typeof scheduleFindRecompute === 'function') scheduleFindRecompute(); break; }
+    case 'toggle-thinking': {
+      if (!tab) break; const it = findItem(tab, el.dataset.id); if (!it) break;
+      const nowOpen = !thinkingIsOpen(tab, it); tab.thinkingOpen.set(el.dataset.id, nowOpen);
+      const card = el.closest('.thinking-card'); if (card) card.classList.toggle('open', nowOpen);
+      if (nowOpen && card) {
+        const textEl = card.querySelector('.thinking-text');
+        if (textEl) {
+          if (it.streaming) {
+            setThinkingFollow(tab, it.id, true);
+            requestAnimationFrame(() => { if (card.classList.contains('open')) textEl.scrollTop = textEl.scrollHeight; });
+          } else textEl.scrollTop = 0;
+        }
+      }
+      if (typeof scheduleFindRecompute === 'function') scheduleFindRecompute();
+      break;
+    }
     case 'toggle-tool': { if (!tab) break; const card = el.closest('.tool-card'); if (!card) break; const nowOpen = !card.classList.contains('open'); tab.toolOpen.set(el.dataset.id, nowOpen); card.classList.toggle('open', nowOpen); if (typeof scheduleFindRecompute === 'function') scheduleFindRecompute(); break; }
     case 'copy-item': { const it = tab && findItem(tab, el.dataset.id); if (it) copyWithToast(it.text || ''); break; }
     case 'copy-code': { const codeEl = el.closest('.md-code') && el.closest('.md-code').querySelector('pre code'); if (codeEl) copyWithToast(codeEl.innerText || '', '代码已复制'); break; }
@@ -386,7 +412,9 @@ async function forkSessionById(id) {
       id: newId, title: forkTitle, cwd, createdAt: Date.now(), updatedAt: Date.now(),
       items, status: 'idle', origin, autoTitle: false, kind: 'fork', canResume: false, saved: false, forkFrom: id,
       model: '', modelResolved, permissionMode: permMode, _seenIds: new Set(items.map(i => i.id)),
-      effort: (srcTab && srcTab.effort) || state.settings.effort || 'default', contextLength: (srcTab && srcTab.contextLength) || '',
+      effort: srcTab ? (srcTab.effort || 'default') : (state.settings.effort || 'default'),
+      contextLength: srcTab ? (srcTab.contextLength || '') : (state.settings.contextLength || ''),
+      effortExplicit: srcTab ? !!srcTab.effortExplicit : false, contextLengthExplicit: srcTab ? !!srcTab.contextLengthExplicit : false,
       usage: { cost: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, contextWindow: (srcTab && srcTab.usage && srcTab.usage.contextWindow) || 0, contextTokens: 0, live: null, turns: 0, durationMs: 0 },
     });
     activateTab(t.id, { focusComposer: true });
