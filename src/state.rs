@@ -67,6 +67,47 @@ pub fn handle_ipc(state: &AppState, raw: &str) {
     state.respond(req_id, result);
 }
 
+/// Collects a privacy-conscious snapshot that can be pasted into a bug report.
+/// The report contains runtime counts and paths, but never session message bodies,
+/// prompts, credentials, or the contents of any workspace file.
+fn diagnostics(state: &AppState) -> Result<Value, String> {
+    let install = lock(&state.install).clone();
+    let settings = state.store.settings();
+    let projects = state.store.projects();
+    let archived = state.store.list_archived();
+    let sessions = state.store.list_index();
+    let runtime_count = lock(&state.runtimes).len();
+    let terminal_count = lock(&state.terminals).len();
+    let native_cache_count = lock(&state.native_cache).len();
+    let search_cache_count = lock(&state.search_cache).len();
+    Ok(json!({
+        "app": {
+            "name": env!("CARGO_PKG_NAME"),
+            "version": env!("CARGO_PKG_VERSION"),
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "family": std::env::consts::FAMILY,
+            "pid": std::process::id(),
+            "timestamp": store::now_ms()
+        },
+        "claude": install.to_json(),
+        "storage": {
+            "appDir": store::app_dir().to_string_lossy(),
+            "storeDir": state.store.dir.to_string_lossy(),
+            "sessions": sessions.len(),
+            "archived": archived.len(),
+            "projects": projects.len(),
+            "settingsKeys": settings.as_object().map(|o| o.len()).unwrap_or(0),
+            "nativeCacheEntries": native_cache_count,
+            "searchCacheEntries": search_cache_count
+        },
+        "runtime": {
+            "claudeSessions": runtime_count,
+            "terminals": terminal_count
+        }
+    }))
+}
+
 fn read_model_picker() -> (Vec<Value>, String) {
     let mut picker: Vec<Value> = Vec::new();
     let mut default_model = String::new();
@@ -153,6 +194,7 @@ fn bootstrap(state: &AppState) -> Result<Value, String> {
 pub fn handle_command(state: &AppState, cmd: &str, args: &Value) -> Result<Value, String> {
     match cmd {
         "bootstrap" => bootstrap(state),
+        "diagnostics" => diagnostics(state),
         "save_settings" => {
             let patch = args.get("settings").cloned().unwrap_or_else(|| json!({}));
             let settings = state.store.save_settings(&patch)?;
@@ -235,6 +277,7 @@ pub fn handle_command(state: &AppState, cmd: &str, args: &Value) -> Result<Value
         "search_files" => fsapi::search_files(args),
         "read_file" => fsapi::read_file(args),
         "export_markdown" => fsapi::export_markdown(args),
+        "export_json" => fsapi::export_json(args),
         "open_path" => fsapi::open_path(args),
         "open_external" => fsapi::open_external(args),
         "debug_log" => fsapi::debug_log(args),

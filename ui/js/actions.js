@@ -216,6 +216,38 @@ async function exportCurrentSession() {
     toast('已导出 Markdown 到 ' + res.path, 'ok', { duration: 5600, action: { label: '显示文件', fn: () => openPathInExplorer(res.path) } });
   } catch (e) { toast('导出失败：' + (e.message || e), 'error'); }
 }
+function sessionJsonSnapshot(tab) {
+  const u = tab.usage || {};
+  return {
+    schema: 'claude-code-studio.session',
+    schemaVersion: 1,
+    exportedAt: new Date().toISOString(),
+    exportedBy: { name: 'Claude Code Studio', version: state.appVersion || '' },
+    meta: {
+      id: tab.id, title: tab.title || '新会话', cwd: tab.cwd || '', createdAt: tab.createdAt,
+      updatedAt: tab.updatedAt || Date.now(), model: tab.modelResolved || tab.model || '',
+      origin: tab.origin || 'studio', permissionMode: tab.permissionMode || 'default',
+      claudeVersion: tab.claudeVersion || '', outputStyle: tab.outputStyle || '',
+      cost: Number(u.cost) || 0,
+      tokens: { input: Number(u.input) || 0, output: Number(u.output) || 0, cacheRead: Number(u.cacheRead) || 0, cacheWrite: Number(u.cacheWrite) || 0 },
+      contextWindow: Number(u.contextWindow) || 0, contextTokens: Number(u.contextTokens) || 0,
+      live: u.live ? { input: Number(u.live.input) || 0, cacheRead: Number(u.live.cacheRead) || 0, cacheWrite: Number(u.live.cacheWrite) || 0, output: Number(u.live.output) || 0 } : null,
+      effort: tab.effort || 'default', contextLength: tab.contextLength || '', turns: Number(u.turns) || 0,
+      tools: Array.isArray(tab.tools) ? tab.tools : [], skills: Array.isArray(tab.skills) ? tab.skills : [],
+      agents: Array.isArray(tab.agents) ? tab.agents : [], mcpServers: Array.isArray(tab.mcpServers) ? tab.mcpServers : [],
+    },
+    items: tab.items.map(itemForStorage),
+  };
+}
+async function exportCurrentSessionJson() {
+  const tab = activeTab(); if (!tab || !tab.items.length) { toast('当前会话还没有可导出的内容', 'info'); return; }
+  if (!tab.cwd) { toast('请先为当前会话选择工作区', 'warn'); return; }
+  const safe = (tab.title || 'claude-session').replace(/[^\w\u4e00-\u9fa5-]+/g, '-').slice(0, 36) || 'claude-session';
+  try {
+    const res = await hostCall('export_json', { cwd: tab.cwd, filename: `claude-${safe}.json`, document: sessionJsonSnapshot(tab) });
+    toast('已导出 JSON 到 ' + res.path, 'ok', { duration: 5600, action: { label: '显示文件', fn: () => openPathInExplorer(res.path) } });
+  } catch (e) { toast('导出失败：' + (e.message || e), 'error'); }
+}
 async function setWorkspace(path, persist) {
   const p = String(path || '').trim(); if (!p) return;
   const prev = state.workspace; state.workspace = p; saveSettingsSoon({ lastWorkspace: p });

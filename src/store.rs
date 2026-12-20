@@ -117,7 +117,7 @@ pub struct Store {
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
 mod tests {
-    use super::{home_dir, normalize_path, valid_id};
+    use super::{home_dir, normalize_path, unique_token, valid_id};
     use std::path::PathBuf;
 
     #[test]
@@ -145,6 +145,15 @@ mod tests {
     #[test]
     fn normalize_path_keeps_windows_root_intact() {
         assert_eq!(normalize_path(r#"C:\"#), r#"C:\"#);
+    }
+
+    #[test]
+    fn unique_tokens_are_distinct_for_back_to_back_writes() {
+        let first = unique_token();
+        let second = unique_token();
+        assert_ne!(first, second);
+        assert!(first.split('-').count() >= 3);
+        assert!(second.split('-').count() >= 3);
     }
 }
 

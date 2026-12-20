@@ -58,6 +58,18 @@ function initEvents() {
   window.addEventListener('resize', debounce(() => { closePopovers(); if (typeof fitTerminal === 'function') fitTerminal(); }, 120));
 
   const bind = (sel, fn) => { const el = $(sel); if (el) el.addEventListener('click', fn); };
+  // The window is frameless, so WebView2 does not consistently honor the
+  // app-region CSS hint on every titlebar surface.  Start the native move loop
+  // explicitly from non-interactive titlebar areas.  Buttons, tabs and form
+  // controls keep their normal click/focus behavior.
+  const titlebar = $('#titlebar');
+  if (titlebar) titlebar.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    const target = e.target && typeof e.target.closest === 'function' ? e.target : null;
+    if (target && target.closest('button, input, textarea, select, a, .tab, .win-controls')) return;
+    e.preventDefault();
+    hostCall('window', { action: 'drag' }).catch(() => {});
+  });
   bind('#win-min', () => hostCall('window', { action: 'minimize' }).catch(() => {}));
   bind('#win-max', () => hostCall('window', { action: 'maximize' }).catch(() => {}));
   bind('#win-close', () => hostCall('window', { action: 'close' }).catch(() => {}));
@@ -114,6 +126,7 @@ function initEvents() {
       if (key === 'Tab') { e.preventDefault(); switchTabByOffset(e.shiftKey ? -1 : 1); return; }
       if (/^[1-9]$/.test(key)) { const i = parseInt(key, 10) - 1; if (state.tabOrder[i]) { e.preventDefault(); activateTab(state.tabOrder[i]); } return; }
       if (k === 's' && e.shiftKey) { e.preventDefault(); exportCurrentSession(); return; }
+      if (k === 'e' && e.shiftKey) { e.preventDefault(); exportCurrentSessionJson(); return; }
       if (k === 'f' && e.shiftKey) { e.preventDefault(); forkCurrentSession(); return; }
       if (k === 'f' && !e.shiftKey) { e.preventDefault(); openFindBar(); return; }
       if (k === 'p' && e.shiftKey) { e.preventDefault(); openPromptVault(); return; }

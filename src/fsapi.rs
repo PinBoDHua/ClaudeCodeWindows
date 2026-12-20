@@ -173,29 +173,67 @@ pub fn read_file(args: &Value) -> Result<Value, String> {
         "size": size, "content": text, "truncated": truncated, "binary": false, "ext": ext }))
 }
 
+fn is_reserved_device_name(stem: &str) -> bool {
+    let upper = stem.trim_end_matches([' ', '.']).to_ascii_uppercase();
+    let base = upper.split('.').next().unwrap_or("");
+    matches!(base, "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || (base.len() == 4
+            && (base.starts_with("COM") || base.starts_with("LPT"))
+            && base.as_bytes()[3].is_ascii_digit())
+}
+
+fn safe_export_name(raw_name: &str, fallback: &str, extension: &str) -> String {
+    let mut safe: String = raw_name.trim().chars().map(|c| {
+        if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '-' }
+    }).collect();
+    while safe.contains("..") { safe = safe.replace("..", "-"); }
+    let safe = safe.trim_matches('.').trim_matches('-').to_string();
+    let mut name = if safe.is_empty() { fallback.to_string() } else { safe };
+    if !name.to_ascii_lowercase().ends_with(extension) { name.push_str(extension); }
+    let stem = &name[..name.len() - extension.len()];
+    if is_reserved_device_name(stem) {
+        name = format!("{stem}-file{extension}");
+    }
+    name
+}
+
+fn next_export_path(cwd: &Path, raw_name: &str, fallback: &str, extension: &str) -> Result<PathBuf, String> {
+    let name = safe_export_name(raw_name, fallback, extension);
+    let mut target = cwd.join(&name);
+    let stem = &name[..name.len().saturating_sub(extension.len())];
+    let mut n = 2;
+    while target.exists() {
+        target = cwd.join(format!("{stem}-{n}{extension}"));
+        n += 1;
+        if n > 999 { return Err("无法生成导出文件名".into()); }
+    }
+    Ok(target)
+}
+
 /// Writes a Markdown transcript into the workspace and returns the created path.
 pub fn export_markdown(args: &Value) -> Result<Value, String> {
     let cwd = PathBuf::from(normalize_path(&arg_str(args, "cwd")?));
     if !cwd.is_dir() { return Err("工作目录不存在".into()); }
     let markdown = arg_str(args, "markdown")?;
     let raw_name = args.get("filename").and_then(Value::as_str).unwrap_or("claude-session.md");
-    let mut safe: String = raw_name.trim().chars().map(|c| {
-        if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '-' }
-    }).collect();
-    while safe.contains("..") { safe = safe.replace("..", "-"); }
-    let safe = safe.trim_matches('.').trim_matches('-').to_string();
-    let mut name = if safe.is_empty() { "claude-session.md".into() } else { safe };
-    if !name.to_lowercase().ends_with(".md") { name.push_str(".md"); }
-    let mut target = cwd.join(&name);
-    let stem = name.trim_end_matches(".md").to_string();
-    let mut n = 2;
-    while target.exists() {
-        target = cwd.join(format!("{stem}-{n}.md"));
-        n += 1;
-        if n > 999 { return Err("无法生成导出文件名".into()); }
-    }
-    fs::write(&target, markdown).map_err(|e| format!("导出失败: {e}"))?;
-    Ok(json!({ "path": target.to_string_lossy() }))
+    let target = next_export_path(&cwd, raw_name, "claude-session.md", ".md")?;
+    let bytes = markdown.len();
+    fs::write(&target, &markdown).map_err(|e| format!("导出失败: {e}"))?;
+    Ok(json!({ "path": target.to_string_lossy(), "bytes": bytes }))
+}
+
+/// Writes a clean, portable JSON snapshot of a Studio session into the workspace.
+pub fn export_json(args: &Value) -> Result<Value, String> {
+    let cwd = PathBuf::from(normalize_path(&arg_str(args, "cwd")?));
+    if !cwd.is_dir() { return Err("工作目录不存在".into()); }
+    let document = args.get("document").ok_or_else(|| "缺少参数 document".to_string())?;
+    if !document.is_object() { return Err("会话快照必须是 JSON 对象".into()); }
+    let text = serde_json::to_string_pretty(document).map_err(|e| format!("JSON 序列化失败: {e}"))?;
+    if text.len() > 20_000_000 { return Err("会话快照过大（超过 20 MB），未导出".into()); }
+    let raw_name = args.get("filename").and_then(Value::as_str).unwrap_or("claude-session.json");
+    let target = next_export_path(&cwd, raw_name, "claude-session.json", ".json")?;
+    fs::write(&target, text.as_bytes()).map_err(|e| format!("导出失败: {e}"))?;
+    Ok(json!({ "path": target.to_string_lossy(), "bytes": text.as_bytes().len() }))
 }
 
 pub fn open_path(args: &Value) -> Result<Value, String> {
@@ -453,7 +491,7 @@ fn mime_matches_magic(mime: &str, bytes: &[u8]) -> bool {
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
 mod tests {
-    use super::{image_mime_from_ext, mime_matches_magic, repo_relative_path};
+    use super::{image_mime_from_ext, mime_matches_magic, parse_git_header, repo_relative_path, safe_export_name};
     use std::path::Path;
 
     #[test]
@@ -483,6 +521,50 @@ mod tests {
         assert!(repo_relative_path("../secrets.txt").is_err());
         assert!(repo_relative_path("C:\\secrets.txt").is_err());
         assert!(repo_relative_path("").is_err());
+    }
+
+    #[test]
+    fn git_status_headers_preserve_branch_and_tracking_counts() {
+        assert_eq!(parse_git_header(b"## feature/0.9...origin/feature/0.9 [ahead 3, behind 2]"), ("feature/0.9".into(), 3, 2));
+        assert_eq!(parse_git_header(b"## main"), ("main".into(), 0, 0));
+        assert_eq!(parse_git_header(b"## No commits yet on experiment"), ("experiment".into(), 0, 0));
+    }
+
+    #[test]
+    fn export_names_are_safe_and_keep_the_requested_extension() {
+        assert_eq!(safe_export_name("  a/b..md  ", "claude-session.md", ".md"), "a-b-md.md");
+        assert_eq!(safe_export_name("session", "claude-session.json", ".json"), "session.json");
+        assert_eq!(safe_export_name("", "claude-session.json", ".json"), "claude-session.json");
+        assert!(!safe_export_name("../../secrets", "claude-session.json", ".json").contains(".."));
+        assert_eq!(safe_export_name("CON", "claude-session.md", ".md"), "CON-file.md");
+        assert_eq!(safe_export_name("nul", "claude-session.md", ".md"), "nul-file.md");
+        assert_eq!(safe_export_name("COM1.txt", "claude-session.md", ".md"), "COM1.txt-file.md");
+        assert_eq!(safe_export_name("console", "claude-session.md", ".md"), "console.md");
+    }
+
+    #[test]
+    fn export_json_writes_pretty_unique_snapshots() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("test-export-json");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd = dir.to_string_lossy().to_string();
+        let doc = serde_json::json!({ "schema": "claude-code-studio.session", "schemaVersion": 1, "items": [{ "kind": "user", "text": "hi" }] });
+        let args = serde_json::json!({ "cwd": cwd, "filename": "session", "document": doc });
+        let first = super::export_json(&args).unwrap();
+        let second = super::export_json(&args).unwrap();
+        let p1 = first["path"].as_str().unwrap().to_string();
+        let p2 = second["path"].as_str().unwrap().to_string();
+        assert_ne!(p1, p2);
+        assert!(p1.contains("session") && p1.ends_with(".json"));
+        assert!(p2.contains("session") && p2.ends_with(".json"));
+        let text = std::fs::read_to_string(&p1).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["schema"], "claude-code-studio.session");
+        assert_eq!(parsed["items"][0]["text"], "hi");
+        assert!(text.contains("
+  \"schema\""));
+        assert_eq!(first["bytes"].as_u64().unwrap() as usize, text.len());
+        assert!(super::export_json(&serde_json::json!({ "cwd": dir.to_string_lossy(), "document": [1, 2, 3] })).is_err());
+        assert!(super::export_json(&serde_json::json!({ "cwd": dir.join("missing").to_string_lossy(), "document": { "a": 1 } })).is_err());
     }
 }
 

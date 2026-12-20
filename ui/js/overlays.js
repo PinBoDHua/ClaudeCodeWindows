@@ -211,7 +211,7 @@ function segSettingHtml(setting, options, current) { return `<div class="seg">${
 const SHORTCUTS = [
   ['Ctrl N', '新建会话'], ['Ctrl K', '打开命令面板'], ['Ctrl B', '显示 / 隐藏侧边栏'], ['Ctrl J', '显示 / 隐藏右侧面板'], ['Ctrl Shift M', '进入 / 退出专注模式'], ['Ctrl ,', '打开设置'], ['F1', '快捷键速查'],
   ['Ctrl F', '在当前对话中查找'], ['Ctrl Shift K', '全局内容搜索'], ['Ctrl Shift P', '打开提示词库'],
-  ['Ctrl W', '关闭当前标签页'], ['Ctrl Tab', '切换到下一个标签页'], ['Ctrl 1-9', '跳到第 N 个标签页'], ['Ctrl L', '聚焦输入框'], ['Ctrl Shift S', '导出 Markdown'], ['Ctrl Shift F', '分叉当前会话'],
+  ['Ctrl W', '关闭当前标签页'], ['Ctrl Tab', '切换到下一个标签页'], ['Ctrl 1-9', '跳到第 N 个标签页'], ['Ctrl L', '聚焦输入框'], ['Ctrl Shift S', '导出 Markdown'], ['Ctrl Shift E', '导出会话 JSON'], ['Ctrl Shift F', '分叉当前会话'],
   ['Enter', '发送消息（可改为 Ctrl Enter）'], ['Shift Enter', '输入换行'], ['Ctrl Enter', '任务进行中：加入排队队列'], ['Esc', '停止生成 / 拒绝审批 / 关闭弹层'],
   ['Ctrl S', '保存记忆或提示词编辑器'], ['Ctrl + = / - / 0', '放大 / 缩小 / 重置界面缩放'], ['Ctrl `', '打开 / 收起内置终端'], ['Ctrl V', '在输入框粘贴剪贴板图片'],
 ];
@@ -254,7 +254,7 @@ function openSettings(initialTab) {
         </div>
         <div class="insp-sec-title" style="margin-top:16px"><span>快捷键</span></div>
         <div class="shortcut-grid">${shortcuts.map(k => `<div class="shortcut-row"><span>${esc(k[1])}</span><kbd>${esc(k[0])}</kbd></div>`).join('')}</div>
-        <div class="tool-actions" style="margin-top:12px"><button class="btn btn-ghost" data-settings-action="open-app-dir">${icon('folder-open', 14)}打开数据目录</button><button class="btn btn-ghost" data-settings-action="copy-diag">${icon('copy', 14)}复制诊断信息</button><button class="btn btn-ghost" data-settings-action="refresh-cli">${icon('refresh', 14)}重新检测 CLI</button><button class="btn btn-ghost" data-settings-action="show-shortcuts">${icon('keyboard', 14)}快捷键速查</button><button class="btn btn-ghost" data-settings-action="open-archive">${icon('archive', 14)}回收站</button><button class="btn btn-ghost" data-settings-action="open-memory">${icon('book', 14)}项目记忆</button><button class="btn btn-ghost" data-settings-action="open-prompts">${icon('sparkles', 14)}提示词库</button></div>
+        <div class="tool-actions" style="margin-top:12px"><button class="btn btn-ghost" data-settings-action="open-app-dir">${icon('folder-open', 14)}打开数据目录</button><button class="btn btn-ghost" data-settings-action="copy-diag">${icon('copy', 14)}复制诊断报告</button><button class="btn btn-ghost" data-settings-action="refresh-cli">${icon('refresh', 14)}重新检测 CLI</button><button class="btn btn-ghost" data-settings-action="show-shortcuts">${icon('keyboard', 14)}快捷键速查</button><button class="btn btn-ghost" data-settings-action="open-archive">${icon('archive', 14)}回收站</button><button class="btn btn-ghost" data-settings-action="open-memory">${icon('book', 14)}项目记忆</button><button class="btn btn-ghost" data-settings-action="open-prompts">${icon('sparkles', 14)}提示词库</button></div>
       </div>
     </div>
     <div class="modal-foot"><div class="foot-left">${icon('check-circle', 13)}设置会自动保存</div><button class="btn btn-primary" data-action="modal-close">完成</button></div>`;
@@ -281,7 +281,9 @@ function openSettings(initialTab) {
         }
         const sa = e.target.closest('[data-settings-action]'); if (sa) {
           if (sa.dataset.settingsAction === 'open-app-dir') hostCall('open_path', { path: (state.paths || {}).appDir || '' }).catch(err => toast(String(err.message || err), 'error'));
-          else if (sa.dataset.settingsAction === 'copy-diag') copyWithToast(JSON.stringify({ app: 'Claude Code Studio', version: state.appVersion, cli: state.claude, paths: state.paths, theme: state.settings.theme, modelPickerCount: (state.modelPicker || []).length }, null, 2), '诊断信息已复制');
+          else if (sa.dataset.settingsAction === 'copy-diag') {
+            hostCall('diagnostics', {}).then(report => copyWithToast(JSON.stringify(report, null, 2), '诊断报告已复制')).catch(err => toast('生成诊断报告失败：' + (err.message || err), 'error'));
+          }
           else if (sa.dataset.settingsAction === 'refresh-cli') refreshClaudeInfo(true);
           else if (sa.dataset.settingsAction === 'show-shortcuts') openShortcuts();
           else if (sa.dataset.settingsAction === 'open-archive') openArchiveModal();

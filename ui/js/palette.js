@@ -50,6 +50,7 @@ function buildPaletteItems() {
     add('操作', 'star', pinnedNow ? '取消置顶当前会话' : '置顶当前会话', '把当前会话固定在侧边栏顶部', '', () => togglePinSession(tab.id));
     add('操作', 'pencil', '重命名当前会话', '给这段对话起一个更好记的名字', '', () => renameCurrentSession());
     add('操作', 'download', '导出当前会话为 Markdown', '保存到当前工作区', '', () => exportCurrentSession());
+    add('操作', 'download', '导出当前会话为 JSON', '保存可移植的完整会话快照到当前工作区', 'Ctrl Shift E', () => exportCurrentSessionJson());
     add('操作', 'x', '关闭当前标签页', '', 'Ctrl W', () => closeActiveTab());
   }
   if (!state.focusMode) {
@@ -62,6 +63,7 @@ function buildPaletteItems() {
   add('操作', 'moon', '切换到' + (themeMeta[state.settings.theme] || '深海') + '主题', '循环切换三套界面主题', '', () => cycleTheme());
   add('操作', 'zap', '查看本地用量统计', '成本、Tokens 与活跃度', '', () => openUsage());
   add('操作', 'archive', '打开回收站', '查看并恢复已归档的会话 · 不会删除任何数据', '', () => openArchiveModal());
+  add('操作', 'copy', '复制诊断报告', '生成不含会话正文的运行状态摘要，便于提交问题反馈', '', () => copyDiagnosticsReport());
   add('操作', 'book', '编辑项目记忆 (CLAUDE.md)', '写入项目约定，Claude 在后续会话中自动读取', '', () => openMemoryEditor('project'));
   add('操作', 'home', '编辑用户全局记忆', '~/.claude/CLAUDE.md，对所有项目生效', '', () => openMemoryEditor('user'));
   add('操作', 'sliders', '打开设置', '外观、对话行为与快捷键', 'Ctrl ,', () => openSettings());
@@ -82,6 +84,15 @@ function buildPaletteItems() {
   }
   state.sessions.slice(0, 30).forEach(s => add('会话', s.source === 'claude' ? 'history' : 'message', s.title || '未命名会话', (s.cwd ? basename(s.cwd) + ' · ' : '') + fmtRel(s.updatedAt), '', () => openSession(s.id)));
   return items;
+}
+
+async function copyDiagnosticsReport() {
+  try {
+    const report = await hostCall('diagnostics', {});
+    copyWithToast(JSON.stringify(report, null, 2), '诊断报告已复制');
+  } catch (e) {
+    toast('生成诊断报告失败：' + (e.message || e), 'error');
+  }
 }
 function openPalette(prefill) {
   const host = $('#modal-root'); if (!host) return;
