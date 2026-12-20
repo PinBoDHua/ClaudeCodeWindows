@@ -148,6 +148,37 @@ mod tests {
     }
 
     #[test]
+    fn settings_patches_merge_and_stale_instances_do_not_clobber_newer_settings() {
+        use super::{Store, StoreData};
+        use serde_json::{json, Value};
+        use std::fs;
+        use std::sync::Mutex;
+        let dir = std::env::temp_dir().join(format!("ccs-store-settings-{}", unique_token()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let a = Store { dir: dir.clone(), data: Mutex::new(StoreData::default()) };
+        let b = Store { dir: dir.clone(), data: Mutex::new(StoreData::default()) };
+        // Window A saves effort + context length.
+        a.save_settings(&json!({ "effort": "high", "contextLength": "1048576" })).unwrap();
+        // Window B (stale, still holding the old defaults) saves only the permission mode:
+        // it must merge onto what is already on disk instead of overwriting it.
+        b.save_settings(&json!({ "defaultPermissionMode": "plan" })).unwrap();
+        let merged: Value = serde_json::from_str(&fs::read_to_string(dir.join("store.json")).unwrap()).unwrap();
+        assert_eq!(merged["settings"]["effort"], "high");
+        assert_eq!(merged["settings"]["contextLength"], "1048576");
+        assert_eq!(merged["settings"]["defaultPermissionMode"], "plan");
+        // Window B persisting a session (non-settings write) must not revert A's settings either.
+        let proj = dir.join("workspace");
+        fs::create_dir_all(&proj).unwrap();
+        b.add_project(proj.to_string_lossy().as_ref()).unwrap();
+        let on_disk: Value = serde_json::from_str(&fs::read_to_string(dir.join("store.json")).unwrap()).unwrap();
+        assert_eq!(on_disk["settings"]["effort"], "high");
+        assert_eq!(on_disk["settings"]["contextLength"], "1048576");
+        assert_eq!(on_disk["settings"]["defaultPermissionMode"], "plan");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn unique_tokens_are_distinct_for_back_to_back_writes() {
         let first = unique_token();
         let second = unique_token();
@@ -212,8 +243,18 @@ impl Store {
         d.settings.clone()
     }
 
+    /// Adopts the settings currently on disk before a write. Another Studio window may have
+    /// saved settings after this process loaded its own copy; refreshing first keeps a stale
+    /// in-memory copy (e.g. an old window left open in the background) from overwriting it.
+    fn refresh_settings_from_disk(&self, d: &mut StoreData) {
+        let Ok(text) = fs::read_to_string(self.dir.join("store.json")) else { return; };
+        let Ok(v) = serde_json::from_str::<Value>(&text) else { return; };
+        if let Some(s) = v.get("settings") { if s.is_object() { d.settings = s.clone(); } }
+    }
+
     pub fn save_settings(&self, patch: &Value) -> Result<Value, String> {
         let mut d = lock(&self.data);
+        self.refresh_settings_from_disk(&mut d);
         if !d.settings.is_object() { d.settings = json!({}); }
         if let (Some(dst), Some(src)) = (d.settings.as_object_mut(), patch.as_object()) {
             for (k, v) in src { dst.insert(k.clone(), v.clone()); }
@@ -247,6 +288,7 @@ impl Store {
         } else {
             d.projects.push(proj.clone());
         }
+        self.refresh_settings_from_disk(&mut d);
         self.persist(&d)?;
         Ok(proj)
     }
@@ -256,6 +298,7 @@ impl Store {
         let normalized = normalize_path(path);
         let mut d = lock(&self.data);
         d.projects.retain(|p| p["path"].as_str() != Some(normalized.as_str()));
+        self.refresh_settings_from_disk(&mut d);
         self.persist(&d)
     }
 
@@ -300,6 +343,7 @@ impl Store {
         d.index.push(m.clone());
         d.index.sort_by(|a, b| b["updatedAt"].as_u64().unwrap_or(0).cmp(&a["updatedAt"].as_u64().unwrap_or(0)));
         d.archived.retain(|a| archive_id(a) != id);
+        self.refresh_settings_from_disk(&mut d);
         if let Err(e) = self.persist(&d) {
             d.index = old_index; d.archived = old_archived;
             return Err(e);
@@ -380,6 +424,7 @@ impl Store {
         d.index.retain(|s| s["id"].as_str() != Some(id));
         d.archived.retain(|a| archive_id(a) != id);
         d.archived.push(entry.clone());
+        self.refresh_settings_from_disk(&mut d);
         if let Err(e) = self.persist(&d) {
             d.index = old_index; d.archived = old_archived;
             if moved { let _ = atomic_replace(&archive_file, &sessions_path); }
@@ -433,6 +478,7 @@ impl Store {
             }
         }
         d.archived.retain(|a| archive_id(a) != id);
+        self.refresh_settings_from_disk(&mut d);
         if let Err(e) = self.persist(&d) {
             d.index = old_index; d.archived = old_archived;
             if moved && !archive_file.exists() { let _ = atomic_replace(&sessions_path, &archive_file); }
@@ -472,6 +518,7 @@ impl Store {
         let old = d.prompts.clone();
         d.prompts.retain(|x| x["id"].as_str() != Some(id));
         d.prompts.push(p.clone());
+        self.refresh_settings_from_disk(&mut d);
         if let Err(e) = self.persist(&d) { d.prompts = old; return Err(e); }
         Ok(p)
     }
@@ -484,6 +531,7 @@ impl Store {
         let old = d.prompts.clone();
         if let Some(o) = d.prompts[pos].as_object_mut() { o.insert("hidden".into(), json!(hidden)); o.insert("updatedAt".into(), json!(now_ms())); }
         let updated = d.prompts[pos].clone();
+        self.refresh_settings_from_disk(&mut d);
         if let Err(e) = self.persist(&d) { d.prompts = old; return Err(e); }
         Ok(updated)
     }

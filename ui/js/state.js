@@ -179,24 +179,30 @@ async function saveSession(tab) {
     if (tab.savedAgain) { tab.savedAgain = false; saveSessionSoon(tab, 250); }
   }
 }
-function sendSettingsSave() {
+function sendSettingsSave(patch) {
   clearTimeout(state._saveSettingsTimer); state._saveSettingsTimer = null;
-  return hostCall('save_settings', { settings: state.settings }).catch(e => dbg('save_settings failed', e && e.message));
+  // Send only the keys that changed: the host merges them onto the settings on disk, so a
+  // second Studio window left open with older values can never revert unrelated keys.
+  const body = Object.assign({}, state._pendingSettingsPatch || {}, patch || {});
+  state._pendingSettingsPatch = null;
+  if (!Object.keys(body).length) return Promise.resolve();
+  return hostCall('save_settings', { settings: body }).catch(e => dbg('save_settings failed', e && e.message));
 }
 function saveSettingsSoon(patch, delay = 250) {
   Object.assign(state.settings, patch || {});
+  state._pendingSettingsPatch = Object.assign({}, state._pendingSettingsPatch || {}, patch || {});
   clearTimeout(state._saveSettingsTimer);
-  state._saveSettingsTimer = setTimeout(sendSettingsSave, delay);
+  state._saveSettingsTimer = setTimeout(() => { sendSettingsSave(); }, delay);
 }
 /** Persists a discrete settings change right away so it survives an immediate app exit. */
 function saveSettingsNow(patch) {
   Object.assign(state.settings, patch || {});
-  return sendSettingsSave();
+  return sendSettingsSave(patch || {});
 }
 /** Flushes any debounced settings / session writes before the window closes. */
 async function flushPendingSaves() {
   const jobs = [];
-  if (state._saveSettingsTimer) jobs.push(sendSettingsSave());
+  if (state._saveSettingsTimer || (state._pendingSettingsPatch && Object.keys(state._pendingSettingsPatch).length)) jobs.push(sendSettingsSave());
   for (const id of state.tabOrder) {
     const t = state.tabs[id];
     if (t && !t.closed && t.saveTimer) { clearTimeout(t.saveTimer); t.saveTimer = null; if (t.items && t.items.length) jobs.push(saveSession(t)); }
