@@ -1,0 +1,356 @@
+/* Timeline DOM: messages, thinking, tool cards, turn dividers, streaming updates. */
+function ensureTabEl(tab) {
+  if (!tab.el) { tab.el = document.createElement('div'); tab.el.className = 'timeline-inner'; tab._pinned = true; tab._rendered = false; }
+  if (!tab._rendered) renderTimeline(tab, false);
+  return tab.el;
+}
+function isNearBottom() { const sc = $('#timeline-scroll'); if (!sc) return true; return sc.scrollHeight - sc.scrollTop - sc.clientHeight < 140; }
+function scrollToBottom(tab, force) {
+  if (!tab || tab.id !== state.activeId) return;
+  const sc = $('#timeline-scroll'); if (!sc) return;
+  const doIt = () => { sc.scrollTop = sc.scrollHeight; tab.scrollTop = sc.scrollTop; tab._pinned = true; updateScrollButton(); };
+  doIt(); requestAnimationFrame(doIt); setTimeout(doIt, 60); setTimeout(doIt, 220);
+}
+function scrollToBottomIfPinned(tab, allowAuto) {
+  if (!tab || tab.id !== state.activeId) return;
+  if (!tab._pinned && !(allowAuto && tab._pinned === undefined)) return;
+  if (!tab._pinned) return;
+  if (state.settings.autoScroll === false && !allowAuto) return;
+  const sc = $('#timeline-scroll'); if (!sc) return;
+  requestAnimationFrame(() => { if (tab.id === state.activeId) { sc.scrollTop = sc.scrollHeight; tab.scrollTop = sc.scrollTop; } });
+}
+function syncTimelineToActive() {
+  const tab = activeTab(); const timelineEl = $('#timeline'); const sc = $('#timeline-scroll');
+  if (!tab) { timelineEl.replaceChildren(); return; }
+  const el = ensureTabEl(tab);
+  if (timelineEl.firstElementChild !== el || timelineEl.children.length !== 1) timelineEl.replaceChildren(el);
+  timelineEl.classList.toggle('empty', tab.items.length === 0);
+  if (sc) { if (tab._pinned) sc.scrollTop = sc.scrollHeight; else sc.scrollTop = tab.scrollTop || 0; }
+  updateScrollButton();
+}
+function updateScrollButton() {
+  const btn = $('#scroll-bottom'), sc = $('#timeline-scroll'); if (!btn || !sc) return;
+  const far = sc.scrollHeight - sc.scrollTop - sc.clientHeight > 260;
+  btn.classList.toggle('show', far);
+}
+function jumpToBottom() {
+  const tab = activeTab(); const sc = $('#timeline-scroll'); if (!sc) return;
+  const inSub = !!(state.subagentView && tab && state.subagentView.tabId === tab.id);
+  if (tab) { if (inSub) tab._subViewPinned = true; else tab._pinned = true; }
+  try { sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' }); } catch (e) { sc.scrollTop = sc.scrollHeight; }
+  setTimeout(() => { if (tab) { sc.scrollTop = sc.scrollHeight; if (inSub) tab._subViewPinned = true; else { tab.scrollTop = sc.scrollTop; tab._pinned = true; } } updateScrollButton(); }, 380);
+}
+function renderTimeline(tab, _unused) {
+  if (!tab || !tab.el) return;
+  const isActive = tab.id === state.activeId;
+  const sc = isActive ? $('#timeline-scroll') : null;
+  const wasPinned = isActive ? (tab._pinned !== false && isNearBottom()) : tab._pinned !== false;
+  const prevTop = sc ? sc.scrollTop : 0;
+  const prevLeft = sc ? sc.scrollLeft : 0;
+  tab.el.innerHTML = buildTimelineHtml(tab);
+  tab.el.classList.toggle('empty-hero', tab.items.length === 0);
+  tab._rendered = true;
+  const subViewOpen = !!(state.subagentView && state.subagentView.tabId === tab.id);
+  if (isActive && !subViewOpen) {
+    const timelineEl = $('#timeline');
+    if (timelineEl.firstElementChild !== tab.el || timelineEl.children.length !== 1) timelineEl.replaceChildren(tab.el);
+    timelineEl.classList.toggle('empty', tab.items.length === 0);
+    if (sc) {
+      if (wasPinned && state.settings.autoScroll !== false) sc.scrollTop = sc.scrollHeight;
+      else if (prevTop > 0) sc.scrollTop = prevTop;
+      sc.scrollLeft = prevLeft; tab.scrollTop = sc.scrollTop;
+    }
+    updateScrollButton();
+    if (typeof scheduleFindRecompute === 'function') scheduleFindRecompute();
+  }
+}
+function greetingText() {
+  const h = new Date().getHours();
+  if (h < 5) return '夜深了'; if (h < 11) return '早上好'; if (h < 14) return '中午好'; if (h < 18) return '下午好'; return '晚上好';
+}
+const STARTERS = [
+  { icon: 'layers', color: 'amber', title: '梳理这个项目', desc: '快速读懂代码库，理清架构与运行方式', prompt: '请梳理当前工作区的项目结构：先阅读 README 和关键配置文件，然后总结技术栈、目录结构、核心模块和运行方式。' },
+  { icon: 'bug', color: 'red', title: '定位并修复 Bug', desc: '复现问题、找到根因，给出最小修复并验证', prompt: '请帮我排查这个项目中的一个问题。先运行测试或分析关键代码，定位根因后给出最小修复方案并验证。' },
+  { icon: 'flask', color: 'green', title: '补齐自动化测试', desc: '为关键模块编写测试，并实际运行它们', prompt: '请为这个项目里最关键的模块补充自动化测试：先说明测试策略，再实现测试并运行验证。' },
+  { icon: 'shield-check', color: 'blue', title: '做一次代码审查', desc: '检查正确性、安全性与可维护性风险', prompt: '请对当前工作区做一次代码审查，重点关注正确性、安全性、边界情况和可维护性，并按优先级列出发现与建议。' },
+];
+function heroHtml(tab) {
+  const cli = state.claude || {};
+  const ws = tab.cwd || state.workspace || '';
+  const wsName = ws ? basename(ws) : '';
+  const cliOk = !!cli.found;
+  const meta = `<div class="hero-meta">
+      <span class="${cliOk ? 'ok' : 'bad'}">${icon(cliOk ? 'check-circle' : 'alert', 14)}${cliOk ? 'Claude Code ' + esc(cli.version || '已就绪') : '未检测到 Claude Code CLI'}</span>
+      <span>${icon('shield', 14)}权限由你掌控</span>
+      <span>${icon('history', 14)}会话保存在本地</span>
+      <span>${icon('folder', 14)}${ws ? esc(truncate(wsName, 24)) : '尚未选择工作区'}</span>
+    </div>`;
+  const cliWarn = cliOk ? '' : `<div class="hero-warn">${icon('alert', 15)}<span>还没有检测到 Claude Code CLI。请先安装并登录 Claude Code，然后重新检测。</span><button class="btn btn-ghost" data-action="refresh-cli">${icon('refresh', 13)}重新检测</button></div>`;
+  let body;
+  if (!ws) {
+    body = `<div class="hero-ws-empty"><p>Claude Code 需要一个项目文件夹作为工作区，才能读取代码、运行命令并保存修改。</p><button class="btn btn-primary" data-action="pick-workspace">${icon('folder-open', 15)}选择项目文件夹</button></div>`;
+  } else {
+    body = `<div class="starter-grid">${STARTERS.map((s, i) => `<button class="starter" data-action="starter" data-idx="${i}"><span class="starter-ic tool-ic ${s.color}">${icon(s.icon, 17)}</span><span><span class="starter-title">${s.title}</span><span class="starter-desc">${s.desc}</span></span></button>`).join('')}</div>`;
+  }
+  return `<div class="hero">
+      <div class="hero-logo">${sparkLogo(62)}</div>
+      <h1>${greetingText()}，想一起构建什么？</h1>
+      <div class="hero-sub">${ws ? `Claude Code 已就绪，正在 <code>${esc(wsName)}</code> 中待命。描述你的目标，剩下的交给它。` : '选择工作区后，Claude Code 就可以开始工作了。'}</div>
+      ${cliWarn}
+      ${body}${meta}
+    </div>`;
+}
+function buildTimelineHtml(tab) {
+  if (!tab.items.length) return heroHtml(tab);
+  const out = [];
+  for (const it of tab.items) {
+    const h = renderItemHtml(it, tab);
+    if (h) out.push(h);
+  }
+  return out.join('');
+}
+function renderItemHtml(it, tab) {
+  switch (it.kind) {
+    case 'user': {
+      const atts = (it.atts || []).map(a => `<span class="user-att${a.kind === 'image' ? ' is-image' : ''}">${icon(a.kind === 'image' ? 'image' : 'file', 12)}${esc(a.name)}</span>`).join('');
+      return `<div class="item msg-user" data-item-id="${esc(it.id)}"><div><div class="user-bubble"><div class="user-text">${esc(it.text)}</div>${atts ? `<div class="user-atts">${atts}</div>` : ''}</div><div class="user-meta"><button class="msg-act" data-action="quote-item" data-id="${esc(it.id)}">${icon('corner-down-left', 12)}引用</button><span>${fmtTime(it.ts)}</span></div></div></div>`;
+    }
+    case 'thinking': return renderThinkingHtml(it, tab);
+    case 'assistant': return renderAssistantHtml(it, tab);
+    case 'tool': return renderToolCard(it, tab);
+    case 'turn': return renderTurnHtml(it);
+    case 'system': return `<div class="item" data-item-id="${esc(it.id)}"><div class="system-item ${esc(it.tone || 'info')}">${icon(it.tone === 'error' || it.tone === 'warn' ? 'alert' : 'info', 16)}<div class="sys-body">${esc(it.text)}${it.detail ? `<div class="sys-detail">${esc(it.detail)}</div>` : ''}</div></div></div>`;
+    default: return '';
+  }
+}
+
+function thinkingIsOpen(tab, it) {
+  if (tab.thinkingOpen && tab.thinkingOpen.has(it.id)) return tab.thinkingOpen.get(it.id);
+  return !!state.settings.expandThinking;
+}
+function renderThinkingHtml(it, tab) {
+  if (state.settings.showThinking === false) return '';
+  const open = thinkingIsOpen(tab, it);
+  const chars = (it.text || '').length; const tokens = Math.max(0, Math.round(chars / 3.5));
+  const meta = it.streaming ? `${fmtNum(tokens)} tokens · 实时` : `${it.durationMs ? fmtDuration(it.durationMs) + ' · ' : ''}${fmtNum(tokens)} tokens`;
+  return `<div class="item"><div class="thinking-card ${open ? 'open' : ''} ${it.streaming ? 'streaming' : ''}" data-item-id="${esc(it.id)}">
+    <button class="thinking-head" data-action="toggle-thinking" data-id="${esc(it.id)}"><span class="th-ic">${icon('brain', 14)}</span><span class="thinking-title">${it.streaming ? '正在思考…' : '思考过程'}</span><span class="thinking-meta">${meta}</span><span class="thinking-chev">${icon('chevron-down', 15)}</span></button>
+    <div class="thinking-body"><div class="thinking-text">${esc(it.text || '…')}</div></div></div></div>`;
+}
+function renderAssistantHtml(it, tab) {
+  const streaming = !it.done && it.streaming;
+  const html = renderMarkdown(it.text || '', { streaming });
+  const actions = streaming ? '' : `<div class="msg-actions"><button class="msg-act" data-action="quote-item" data-id="${esc(it.id)}">${icon('corner-down-left', 13)}引用</button><button class="msg-act" data-action="copy-item" data-id="${esc(it.id)}">${icon('copy', 13)}复制</button>${it.ts ? `<span class="msg-time">${fmtTime(it.ts)}</span>` : ''}</div>`;
+  return `<div class="item assistant-item msg-assistant" data-item-id="${esc(it.id)}"><div class="ai-avatar">${icon('spark', 17)}</div><div class="assistant-main ${streaming ? 'streaming' : ''}"><div class="md-body">${html || (streaming ? '' : '<p class="muted">（空响应）</p>')}</div>${actions}</div></div>`;
+}
+function renderTurnHtml(it) {
+  if (it.stopped) return `<div class="item turn-sep"><span class="line"></span><span class="turn-pill stopped">${icon('circle', 10)}${esc(it.text || '已停止生成')}</span><span class="line"></span></div>`;
+  if (it.error) return `<div class="item turn-sep"><span class="line"></span><span class="turn-pill error">${icon('alert', 11)}${esc(it.text || '本轮出错')}</span><span class="line"></span></div>`;
+  const parts = [];
+  if (it.turns != null) parts.push(`${it.turns} 步`);
+  if (it.durationMs != null) parts.push(fmtDuration(it.durationMs));
+  if (it.cost != null) parts.push(fmtCost(it.cost));
+  return `<div class="item turn-sep"><span class="line"></span><span class="turn-pill">${icon('check', 11)}已完成${parts.length ? ' · ' + parts.join(' · ') : ''}</span><span class="line"></span></div>`;
+}
+function updateStreamingDom(el, it) {
+  if (!el) return;
+  if (it.kind === 'thinking') {
+    const textEl = el.querySelector('.thinking-text'); if (textEl) textEl.textContent = it.text || '…';
+    const meta = el.querySelector('.thinking-meta'); const tokens = Math.max(1, Math.round((it.text || '').length / 3.5));
+    if (meta) meta.textContent = `${fmtNum(tokens)} tokens · 实时`;
+    if (it.streaming) el.classList.add('streaming'); else { el.classList.remove('streaming'); const t = el.querySelector('.thinking-title'); if (t) t.textContent = '思考过程'; }
+  } else if (it.kind === 'assistant') {
+    const main = el.querySelector('.assistant-main'); if (!main) return;
+    const body = main.querySelector('.md-body');
+    if (body) body.innerHTML = renderMarkdown(it.text || '', { streaming: true });
+    if (it.streaming) main.classList.add('streaming'); else main.classList.remove('streaming');
+  }
+}
+
+function compactJson(v) { try { const s = JSON.stringify(v); return s == null ? '' : (s.length > 150 ? s.slice(0, 150) + '…' : s); } catch (e) { return ''; } }
+function firstLine(s, n = 96) { const l = String(s || '').split('\n').find(x => x.trim()) || ''; return l.length > n ? l.slice(0, n - 1) + '…' : l; }
+function describeTool(it) {
+  const name = it.name || 'Tool'; const input = it.input || {}; const tl = name.toLowerCase();
+  const fp = input.file_path || input.path || input.notebook_path || '';
+  if (tl === 'bash') {
+    const cmd = String(input.command || ''); const desc = input.description || '';
+    return { ic: 'terminal', color: 'amber', label: '终端', title: desc || firstLine(cmd) || '执行命令', sub: desc ? firstLine(cmd, 120) : (input.timeout ? `超时 ${input.timeout}ms` : ''), cmd, kind: 'bash' };
+  }
+  if (tl === 'bashoutput' || tl === 'killshell') return { ic: 'terminal', color: 'amber', label: '终端', title: name, sub: compactJson(input), kind: 'generic' };
+  if (tl === 'read') {
+    let sub = dirname(fp); const bits = []; if (input.offset != null) bits.push(`从第 ${input.offset} 行`); if (input.limit != null) bits.push(`${input.limit} 行`);
+    if (bits.length) sub += (sub ? ' · ' : '') + bits.join(' · ');
+    return { ic: 'file-text', color: 'blue', label: '读取文件', title: basename(fp) || '文件', sub, fp, kind: 'read' };
+  }
+  if (tl === 'write') {
+    const content = typeof input.content === 'string' ? input.content : ''; const lines = content ? content.split('\n').length : 0;
+    return { ic: 'file-plus', color: 'green', label: '写入文件', title: basename(fp) || '新文件', sub: [dirname(fp), lines ? `${lines} 行` : ''].filter(Boolean).join(' · '), fp, kind: 'write', content };
+  }
+  if (tl === 'edit' || tl === 'multiedit' || tl === 'notebookedit') {
+    const edits = Array.isArray(input.edits) ? input.edits : null; const rows = [];
+    if (edits) edits.forEach(e => rows.push(...lineDiffRows(e.old_string, e.new_string)));
+    else if (tl === 'notebookedit') rows.push(...lineDiffRows(String(input.old_source || ''), String(input.new_source || input.cell_source || '')));
+    else rows.push(...lineDiffRows(input.old_string, input.new_string));
+    const st = diffStats(rows);
+    return { ic: 'file-pen', color: 'amber', label: '编辑文件', title: basename(fp) || '文件', sub: dirname(fp), fp, kind: 'edit', stats: st, hasStats: rows.length > 0 };
+  }
+  if (tl === 'glob') {
+    const pat = input.pattern || '**/*'; return { ic: 'folder-open', color: 'blue', label: '查找文件', title: pat, sub: input.path || '', fp: input.path || '', kind: 'generic' };
+  }
+  if (tl === 'grep') {
+    const pat = input.pattern || ''; const sub = [input.path || '', input.glob ? `glob ${input.glob}` : '', input.type ? `type ${input.type}` : ''].filter(Boolean).join(' · ');
+    return { ic: 'search', color: 'violet', label: '搜索代码', title: `“${truncate(pat, 46)}”`, sub, fp: input.path && input.path !== '.' ? input.path : '', kind: 'generic' };
+  }
+  if (tl === 'webfetch') return { ic: 'globe', color: 'blue', label: '抓取网页', title: truncate(String(input.url || '').replace(/^https?:\/\//, ''), 60), sub: truncate(input.prompt || '', 70), kind: 'generic' };
+  if (tl === 'websearch') return { ic: 'globe', color: 'blue', label: '网络搜索', title: truncate(input.query || '搜索', 56), sub: '', kind: 'generic' };
+  if (tl === 'task' || tl === 'agent') return { ic: 'bot', color: 'violet', label: '子代理', title: input.description || input.subagent_type || '子代理任务', sub: [input.subagent_type || 'general-purpose', input.model || ''].filter(Boolean).join(' · '), kind: 'task' };
+  if (tl === 'skill') return { ic: 'book', color: 'violet', label: '技能', title: input.skill || input.command || input.name || '调用技能', sub: input.args || '', kind: 'generic' };
+  if (tl === 'toolsearch') return { ic: 'search', color: 'violet', label: '工具检索', title: input.query || '查找工具', sub: input.max_results ? `最多 ${input.max_results} 个` : '', kind: 'generic' };
+  if (tl === 'todowrite') return { ic: 'list', color: 'blue', label: '任务清单', title: '更新任务清单', sub: Array.isArray(input.todos) ? `${input.todos.length} 项` : '', kind: 'todo' };
+  if (name.startsWith('mcp__')) { const parts = name.split('__'); return { ic: 'plug', color: 'yellow', label: 'MCP · ' + (parts[1] || '工具'), title: parts.slice(2).join('__') || name, sub: compactJson(input), kind: 'generic' }; }
+  return { ic: 'wrench', color: 'gray', label: name, title: firstLine(compactJson(input), 64) || name, sub: '', kind: 'generic' };
+}
+function diffBlockHtml(fp, oldStr, newStr, tag) {
+  const rows = lineDiffRows(oldStr, newStr); const st = diffStats(rows);
+  return `<div class="diff-view"><div class="diff-head">${icon('file-pen', 12)}<span>${esc(fp || '文件')}</span>${tag ? `<span>· ${esc(tag)}</span>` : ''}<span style="margin-left:auto" class="diff-stat-add">+${st.plus}</span><span class="diff-stat-del">−${st.minus}</span></div><div class="diff-lines">${diffRowsHtml(rows) || '<div class="dl ctx"><span class="sign"></span><span>内容没有变化</span></div>'}</div></div>`;
+}
+function toolResultBlock(it) {
+  if (it.result == null || it.result === '') {
+    if (it.noResult) return `<div class="tool-note">${icon('info', 13)}原始记录中没有保存这次工具的输出</div>`;
+    if (it.status === 'waiting') return `<div class="tool-note">${icon('shield', 13)}等待你的批准…</div>`;
+    if (it.status === 'running') return `<div class="tool-note">${icon('refresh', 13, 'spin')}等待结果…</div>`;
+    return `<div class="tool-note">${icon('info', 13)}（没有输出）</div>`;
+  }
+  const c = clamp(it.result, 60000);
+  return `<pre class="tool-pre${it.isError ? ' err' : ''}">${esc(c.text)}${c.truncated ? '\n…（输出过长，已截断）' : ''}</pre>`;
+}
+function fileActionsHtml(fp) {
+  if (!fp) return '';
+  return `<div class="tool-actions"><button class="tool-link-btn" data-action="open-file" data-path="${esc(fp)}">${icon('eye', 12)}查看文件</button><button class="tool-link-btn" data-action="open-in-explorer" data-path="${esc(fp)}">${icon('external', 12)}在资源管理器中显示</button></div>`;
+}
+
+function toolBodyHtml(it, d) {
+  const input = it.input || {}; const parts = [];
+  if (d.kind === 'bash') {
+    const c = clamp(d.cmd || '', 8000);
+    parts.push(`<div class="term"><div class="term-cmd"><span class="prompt">$</span><span>${esc(c.text)}</span></div></div>`);
+    if (it.result) { const r = clamp(it.result, 60000); parts.push(`<pre class="term-out${it.isError ? ' err' : ''}">${esc(r.text)}${r.truncated ? '\n…（输出过长，已截断）' : ''}</pre>`); }
+    else parts.push(`<div class="term-wait">${icon('refresh', 12, 'spin')}${it.status === 'waiting' ? '等待你的批准…' : '等待输出…'}</div>`);
+    return parts.join('') + (it.result ? `<div class="tool-actions"><button class="tool-link-btn" data-action="copy-tool-result" data-id="${esc(it.id)}">${icon('copy', 12)}复制输出</button></div>` : '');
+  }
+  if (d.kind === 'edit') {
+    const fp = d.fp; const edits = Array.isArray(input.edits) ? input.edits : null;
+    if (edits && edits.length) edits.forEach((e, i) => parts.push(diffBlockHtml(fp, e.old_string, e.new_string, edits.length > 1 ? `第 ${i + 1} 处修改` : '')));
+    else if (String(it.name || '').toLowerCase() === 'notebookedit') parts.push(diffBlockHtml(fp, String(input.old_source || ''), String(input.new_source || input.cell_source || ''), input.cell_id ? `cell ${input.cell_id}` : ''));
+    else if (input.old_string != null || input.new_string != null) parts.push(diffBlockHtml(fp, input.old_string, input.new_string));
+    else parts.push(`<div class="tool-sec-title"><span>修改参数</span></div><pre class="tool-pre">${esc(JSON.stringify(input, null, 2))}</pre>`);
+    if (it.isError) parts.push(`<div class="tool-sec-title"><span>执行结果</span></div>${toolResultBlock(it)}`);
+    else if (it.result) parts.push(`<div class="tool-note">${icon('check-circle', 13)}${esc(firstLine(it.result, 160))}</div>`);
+    else if (it.noResult) parts.push(`<div class="tool-note">${icon('info', 13)}原始记录中没有保存执行结果</div>`);
+    return parts.join('') + fileActionsHtml(fp);
+  }
+  if (d.kind === 'write') {
+    const fp = d.fp; const content = d.content || ''; const lines = content ? content.split('\n').length : 0; const lang = langFromExt(extOf(fp));
+    if (content) {
+      const c = clamp(content, 24000); const hi = highlightCode(c.text, lang);
+      parts.push(`<div class="tool-sec-title"><span>写入内容 · ${lines} 行</span><span>${fmtSize(content.length)}</span></div><pre class="tool-pre"><code class="${hi != null ? 'hljs' : ''}">${hi != null ? hi : esc(c.text)}</code></pre>`);
+      if (c.truncated || content.length > 24000) parts.push(`<div class="tool-note">${icon('info', 13)}仅预览前 24,000 个字符</div>`);
+    } else parts.push(`<div class="tool-note">${icon('file-plus', 13)}创建一个空文件</div>`);
+    if (it.isError) parts.push(`<div class="tool-sec-title"><span>执行结果</span></div>${toolResultBlock(it)}`);
+    else if (it.result) parts.push(`<div class="tool-note">${icon('check-circle', 13)}${esc(firstLine(it.result, 160))}</div>`);
+    return parts.join('') + fileActionsHtml(fp);
+  }
+  if (d.kind === 'read') {
+    const bits = []; if (input.offset != null) bits.push(`起始行 ${input.offset}`); if (input.limit != null) bits.push(`最多 ${input.limit} 行`);
+    if (bits.length) parts.push(`<div class="tool-note">${icon('info', 13)}${esc(bits.join(' · '))}</div>`);
+    parts.push(toolResultBlock(it));
+    return parts.join('') + fileActionsHtml(d.fp);
+  }
+  if (d.kind === 'task') {
+    const sub = it.subagent || null;
+    if (sub) {
+      parts.push(subagentInlineHtml(sub));
+    } else {
+      const subs = Array.isArray(it.subLog) ? it.subLog : [];
+      if (subs.length) {
+        parts.push(`<div class="tool-sec-title"><span>子代理活动</span><span>${subs.length} 条</span></div><div class="sub-log">${subs.map(s => {
+          if (s.type === 'tool') return `<div class="sub-line tool">${icon('wrench', 12)}<span>${esc(s.name || 'Tool')}</span><span class="muted">${esc(compactJson(s.input || {}))}</span></div>`;
+          if (s.type === 'thinking') return `<div class="sub-line think">${esc(truncate(s.text || '', 700))}</div>`;
+          return `<div class="sub-line"><span class="sub-tag">回复</span>${esc(truncate(s.text || '', 5000))}</div>`;
+        }).join('')}</div>`);
+      }
+    }
+    if (input.prompt) parts.push(`<div class="tool-sec-title"><span>任务说明</span></div><pre class="tool-pre">${esc(truncate(String(input.prompt), 4000))}</pre>`);
+    if (sub && sub.status === 'completed' && sub.summary) {
+      parts.push(`<div class="tool-sec-title"><span>最终结果</span></div><div class="md-body sub-result-inline">${renderMarkdown(sub.summary, { streaming: false })}</div>`);
+    } else if (sub && sub.status === 'running') {
+      parts.push(`<div class="tool-note">${icon('refresh', 12, 'spin')}子代理正在运行，完成后会在这里显示最终结果。</div>`);
+    } else {
+      parts.push(`<div class="tool-sec-title"><span>最终结果</span></div>${toolResultBlock(it)}`);
+    }
+    return parts.join('');
+  }
+  if (d.kind === 'todo') {
+    const todos = Array.isArray(input.todos) ? input.todos : [];
+    if (todos.length) parts.push(`<div class="todo-list">${todos.map(t => { const st = t.status === 'completed' ? 'done' : t.status === 'in_progress' ? 'doing' : 'todo'; const ic = st === 'done' ? 'check-circle' : st === 'doing' ? 'refresh' : 'circle'; return `<div class="todo-row ${st}">${icon(ic, 14, st === 'doing' ? 'spin' : '')}<span>${esc(t.content || t.activeForm || '')}</span></div>`; }).join('')}</div>`);
+    return parts.join('') + toolResultBlock(it);
+  }
+  const inp = compactJson(input);
+  if (inp && inp !== '{}') parts.push(`<div class="tool-sec-title"><span>调用参数</span></div><pre class="tool-pre">${esc(JSON.stringify(input, null, 2).slice(0, 20000))}</pre>`);
+  parts.push(`<div class="tool-sec-title"><span>输出</span></div>${toolResultBlock(it)}`);
+  if (it.result) parts.push(`<div class="tool-actions"><button class="tool-link-btn" data-action="copy-tool-result" data-id="${esc(it.id)}">${icon('copy', 12)}复制输出</button></div>`);
+  return parts.join('') + (d.kind === 'generic' && d.fp && (it.name === 'Glob' || it.name === 'Grep') ? '' : '');
+}
+
+function renderToolCard(it, tab) {
+  const d = describeTool(it);
+  const sub = d.kind === 'task' ? (it.subagent || null) : null;
+  const status = sub ? (sub.status === 'running' ? 'running' : sub.status === 'failed' ? 'error' : sub.status === 'stopped' ? 'denied' : 'done') : (it.status || 'done');
+  const defOpen = status === 'running' || status === 'waiting' || status === 'error' || status === 'denied' || d.kind === 'edit' || d.kind === 'write';
+  const open = tab.toolOpen && tab.toolOpen.has(it.id) ? tab.toolOpen.get(it.id) : defOpen;
+  let chip = '';
+  if (sub) {
+    const st = subagentStatusInfo(sub);
+    if (st.cls === 'running') chip = `<span class="tool-status running">${icon('refresh', 12, 'spin')}子代理运行中${sub.startedAt ? ` · <span data-elapsed-since="${sub.startedAt}">${fmtDuration(subagentElapsedMs(sub))}</span>` : ''}</span>`;
+    else if (st.cls === 'done') chip = `<span class="tool-status done">${icon('check', 13)}${subagentElapsedMs(sub) ? fmtDuration(subagentElapsedMs(sub)) : '已完成'}</span>`;
+    else if (st.cls === 'error') chip = `<span class="tool-status error">${icon('alert', 12)}子代理失败</span>`;
+    else chip = `<span class="tool-status denied">${icon('shield', 12)}已停止</span>`;
+  }
+  else if (status === 'running') chip = `<span class="tool-status running">${icon('refresh', 12, 'spin')}${it.streamingArgs ? '准备参数' : (it.permissionDecision && it.permissionDecision !== 'deny' ? '已批准 · 执行中' : '运行中')}</span>`;
+  else if (status === 'waiting') chip = `<span class="tool-status waiting">${icon('shield', 12)}等待批准</span>`;
+  else if (status === 'denied') chip = `<span class="tool-status denied">${icon('shield', 12)}已拒绝</span>`;
+  else if (status === 'error') chip = `<span class="tool-status error">${icon('alert', 12)}失败</span>`;
+  else chip = `<span class="tool-status done">${icon('check', 13)}${it.durationMs != null ? fmtDuration(it.durationMs) : '完成'}</span>`;
+  const statsHtml = d.hasStats ? `<span class="tool-label"><span class="diff-stat-add">+${d.stats.plus}</span> <span class="diff-stat-del">−${d.stats.minus}</span></span>` : '';
+  let subLine = d.sub;
+  if (sub) {
+    const extra = [sub.background ? '后台' : '', sub.progress || sub.description || ''].filter(Boolean);
+    subLine = [d.sub].concat(extra).filter(Boolean).join(' · ');
+  }
+  const openBtn = d.kind === 'task' ? `<button class="subagent-open-btn ${sub && sub.status === 'running' ? 'running' : ''}" data-action="open-subagent" data-id="${esc(it.id)}" title="进入子代理，查看它的实时思考、回复和工具调用">${sub && sub.status === 'running' ? icon('refresh', 13, 'spin') : icon('bot', 13)}<span>${sub && sub.status === 'running' ? '子代理进度' : '进入子代理'}</span>${icon('chevron-right', 12)}</button>` : '';
+  return `<div class="item"><div class="tool-card ${sub ? 'subagent-card' : ''} status-${esc(status)} ${open ? 'open' : ''}" data-item-id="${esc(it.id)}">
+    <div class="tool-head-row">
+      <button class="tool-head" data-action="toggle-tool" data-id="${esc(it.id)}">
+        <span class="tool-ic ${d.color}">${icon(d.ic, 16)}</span>
+        <span class="tool-titles"><span class="tool-title-row"><span class="tool-title">${esc(d.title)}</span><span class="tool-label">${esc(d.label)}</span>${statsHtml}</span>${subLine ? `<span class="tool-sub">${esc(subLine)}</span>` : ''}</span>
+        ${chip}<span class="tool-chev">${icon('chevron-down', 15)}</span>
+      </button>
+      ${openBtn}
+    </div>
+    <div class="tool-body">${toolBodyHtml(it, d)}</div>
+  </div></div>`;
+}
+/* Re-defined after tool card renderer: adds one-shot entry animation only for newly appended items. */
+function buildTimelineHtml(tab) {
+  if (!tab.items.length) return heroHtml(tab);
+  if (!tab._seenIds) tab._seenIds = new Set();
+  const out = [];
+  for (const it of tab.items) {
+    let h = renderItemHtml(it, tab);
+    if (!h) continue;
+    if (!tab._seenIds.has(it.id)) h = h.replace('<div class="item', '<div class="item fresh').replace('<div class="item fresh fresh', '<div class="item fresh');
+    out.push(h);
+  }
+  for (const it of tab.items) tab._seenIds.add(it.id);
+  return out.join('');
+}

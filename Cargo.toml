@@ -1,0 +1,20 @@
+[package]
+name = "claude-code-studio"
+version = "0.8.1"
+edition = "2021"
+description = "Claude Code Studio — a native Windows desktop cockpit for Claude Code"
+license = "MIT"
+
+[dependencies]
+wry = { version = "0.53", features = ["devtools"] }
+tao = "0.34"
+serde_json = "1"
+portable-pty = "0.9"
+base64 = "0.23"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = true
+codegen-units = 4
+panic = "abort"

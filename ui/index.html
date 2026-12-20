@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude Code Studio</title>
+<style>/*__CSS__*/</style>
+</head>
+<body data-theme="dark">
+<div id="app">
+  <header id="titlebar">
+    <div class="tb-brand">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 64 64" width="24" height="24"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#E88A6C"/><stop offset="1" stop-color="#B94F38"/></linearGradient></defs><rect x="2" y="2" width="60" height="60" rx="15" fill="url(#lg)"/><g stroke="#FFF6EA" stroke-width="5.2" stroke-linecap="round"><path d="M32 11v42M11 32h42M17 17l30 30M47 17 17 47" opacity=".96"/></g><circle cx="32" cy="32" r="7" fill="#FFF6EA"/></svg>
+      </div>
+      <div class="brand-text"><span class="brand-name">Claude Code</span><span class="brand-badge">Studio</span></div>
+    </div>
+    <div class="tb-tabs" id="tb-tabs"></div>
+    <div class="tb-actions">
+      <button class="tb-action palette-btn" id="btn-palette" title="命令面板 (Ctrl+K)">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/></svg>
+        <span>命令</span><kbd>Ctrl K</kbd>
+      </button>
+      <button class="tb-action icon-only" id="btn-theme" title="切换明暗主题"></button>
+      <button class="tb-action icon-only" id="btn-settings" title="设置 (Ctrl+,)"></button>
+      <span class="tb-sep"></span>
+      <div class="win-controls">
+        <button class="win-btn" id="win-min" title="最小化"><svg viewBox="0 0 12 12" width="12" height="12"><path d="M2 6h8" stroke="currentColor" stroke-width="1.2" fill="none"/></svg></button>
+        <button class="win-btn" id="win-max" title="最大化"><svg viewBox="0 0 12 12" width="12" height="12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></button>
+        <button class="win-btn win-close" id="win-close" title="关闭"><svg viewBox="0 0 12 12" width="12" height="12"><path d="M2.4 2.4l7.2 7.2M9.6 2.4 2.4 9.6" stroke="currentColor" stroke-width="1.25" fill="none" stroke-linecap="round"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <div id="workspace">
+    <aside id="sidebar">
+      <div class="side-top">
+        <button id="btn-new" class="new-btn"><span class="new-ic">+</span><span>新建会话</span><kbd>Ctrl N</kbd></button>
+        <div id="project-switch"></div>
+        <div class="side-search">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="session-search" type="text" placeholder="搜索会话…" autocomplete="off" spellcheck="false">
+          <button id="session-search-clear" class="search-clear" title="清空搜索">×</button>
+          <button id="btn-global-search" class="search-global" title="全局内容搜索 (Ctrl+Shift+K)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M11 8v6M8 11h6"/></svg></button>
+        </div>
+        <div id="session-filter" class="sl-filter"></div>
+      </div>
+      <div id="session-list" class="session-list"></div>
+      <div id="side-foot" class="side-foot"></div>
+    </aside>
+
+    <main id="main">
+      <div id="chat-head"></div>
+      <div id="find-bar" class="find-bar"><svg class="fb-ic" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="find-input" type="text" placeholder="在对话中查找…" spellcheck="false" autocomplete="off"><span id="find-count" class="find-count"></span><button class="fb-btn" id="find-prev" title="上一处 (Shift+Enter)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg></button><button class="fb-btn" id="find-next" title="下一处 (Enter)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button><button class="fb-btn" id="find-close" title="关闭 (Esc)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+      <div id="timeline-scroll" class="timeline-scroll"><div id="timeline" class="timeline"></div></div>
+      <button id="scroll-bottom" class="scroll-bottom-btn" data-action="scroll-bottom" title="回到最新消息"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12l7 7 7-7"/></svg></button>
+      <section id="terminal-panel" class="terminal-panel" aria-label="内置终端">
+        <div class="term-head"><div class="term-title"><span class="term-tab"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 17 6-5-6-5M12 19h8"/></svg>终端</span><span class="term-sub" id="term-sub">Windows PowerShell</span></div><div class="term-actions"><span class="term-badge" title="终端命令由你直接输入并执行，不经过 Claude 的权限审批">直接执行 · 不经过 Claude 审批</span><button data-action="term-restart" title="重启终端（结束当前 PowerShell 并新开一个）"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/></svg></button><button data-action="term-clear" title="清屏（仅清除终端显示，不影响任何文件）"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg></button><button data-action="term-expand" id="term-expand-btn" title="放大 / 还原终端高度"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button><button data-action="term-hide" title="收起终端（进程保留，可用 Ctrl+` 再次打开）"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div></div>
+        <div id="terminal-host" class="terminal-host"></div>
+      </section>
+      <div id="composer-zone"></div>
+    </main>
+
+    <aside id="inspector">
+      <div id="inspector-head"></div>
+      <div id="inspector-body"></div>
+    </aside>
+  </div>
+</div>
+
+<div id="permission-host"></div>
+<div id="modal-root"></div>
+<div id="popover-root"></div>
+<div id="toast-root"></div>
+
+<script>/*__VENDOR__*/</script>
+<script>/*__APP__*/</script>
+</body>
+</html>

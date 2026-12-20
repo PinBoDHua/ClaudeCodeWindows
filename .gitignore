@@ -1,0 +1,7 @@
+/target/
+/dist/
+/.probe/
+/.vendor/
+/.dbg/
+/.playwright-mcp/
+*.log
