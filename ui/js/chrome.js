@@ -44,7 +44,8 @@ function renderTabs() {
   host.innerHTML = state.tabOrder.map(id => {
     const t = state.tabs[id]; if (!t) return '';
     const st = tabStatusClass(t); const active = id === state.activeId;
-    return `<div class="tab ${active ? 'active' : ''}" data-action="tab-activate" data-id="${esc(id)}" title="${esc(t.title)}"><span class="tab-dot ${st}"></span><span class="tab-title">${esc(t.title)}</span><button class="tab-close" data-action="tab-close" data-id="${esc(id)}" title="关闭标签页">${icon('x', 12)}</button></div>`;
+    const saveHint = t.dirtySave ? ' · 尚未保存' : '';
+    return `<div class="tab ${active ? 'active' : ''}" data-action="tab-activate" data-id="${esc(id)}" title="${esc(t.title + saveHint)}" aria-label="${esc(t.title + saveHint)}"><span class="tab-dot ${st}"></span><span class="tab-title">${esc(t.title)}</span>${t.dirtySave ? `<span class="tab-unsaved" title="会话尚未保存" aria-label="会话尚未保存"></span>` : ''}<button class="tab-close" data-action="tab-close" data-id="${esc(id)}" title="关闭标签页">${icon('x', 12)}</button></div>`;
   }).join('') + `<button class="tab-new" data-action="new-tab" title="新建会话 (Ctrl+N)">${icon('plus', 15)}</button>`;
   const activeEl = host.querySelector('.tab.active');
   if (activeEl && typeof activeEl.scrollIntoView === 'function') { try { activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) {} }
@@ -114,6 +115,10 @@ function renderSidebar() {
   let html = '';
   if (pinnedList.length) html += `<div class="sl-group"><span>置顶</span><span class="count">${pinnedList.length}</span></div>` + pinnedList.map(renderSessionItem).join('');
   html += groupSessions(rest).map(g => `<div class="sl-group"><span>${g.label}</span><span class="count">${g.items.length}</span></div>` + g.items.map(renderSessionItem).join('')).join('');
+  if (state.sessionsHasMore) {
+    const shown = state.sessions.length; const total = state.sessionsTotal || shown;
+    html += `<button class="sl-more-sessions" data-action="load-more-sessions" title="加载更早的历史会话"><span>${icon('history', 13)}加载更早的会话</span><span class="muted">已显示 ${shown} / ${total}</span></button>`;
+  }
   html += `<button class="sl-more-search" data-action="search-all-content" title="在全部 Studio 会话与 Claude 终端记录中搜索内容">${icon('search', 13)}<span>${q ? `在全部会话内容中搜索「${esc(truncate(state.sidebarQuery.trim(), 16))}」` : '搜索全部会话内容'}</span>${q ? '' : '<kbd>Ctrl Shift K</kbd>'}</button>`;
   host.innerHTML = html;
 }
@@ -122,7 +127,7 @@ function renderSideFoot() {
   const saved = state.sessions.filter(s => s.source !== 'claude');
   let cost = 0; saved.forEach(s => { cost += Number(s.cost) || 0; });
   const cli = state.claude || {};
-  host.innerHTML = `<button class="side-usage" data-action="open-usage" title="查看本地用量统计"><span class="su-ic">${icon('zap', 15)}</span><span class="su-text"><span class="su-label">本地用量统计</span><span class="su-value">${fmtCost(cost)} <span class="muted" style="font-size:10.5px;font-weight:500">· ${saved.length} 个会话</span></span></span><span class="su-chev">${icon('chevron-right', 15)}</span></button><div class="side-status ${cli.found ? '' : 'error'}"><span class="dot"></span><span class="grow">${cli.found ? 'Claude Code ' + (cli.version ? esc(cli.version) : 'CLI 已就绪') : '未检测到 Claude Code'}</span><button data-action="open-archive" title="回收站（已归档会话）">${icon('archive', 14)}</button><button data-action="open-settings" title="设置">${icon('sliders', 14)}</button></div>`;
+  host.innerHTML = `<button class="side-usage" data-action="open-usage" title="查看本地用量统计"><span class="su-ic">${icon('zap', 15)}</span><span class="su-text"><span class="su-label">本地用量统计</span><span class="su-value">${fmtCost(cost)} <span class="muted" style="font-size:10.5px;font-weight:500">· ${saved.length} 个会话</span></span></span><span class="su-chev">${icon('chevron-right', 15)}</span></button><div class="side-status ${cli.found || cli.detecting ? '' : 'error'}"><span class="dot"></span><span class="grow">${cli.detecting ? '正在检测 Claude Code…' : cli.found ? 'Claude Code ' + (cli.version ? esc(cli.version) : 'CLI 已就绪') : '未检测到 Claude Code'}</span><button data-action="open-archive" title="回收站（已归档会话）">${icon('archive', 14)}</button><button data-action="open-settings" title="设置">${icon('sliders', 14)}</button></div>`;
 }
 function renderChatHead() {
   const host = $('#chat-head'); if (!host) return;

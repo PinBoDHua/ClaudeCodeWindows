@@ -78,17 +78,19 @@ function chromeSoon(tab) {
   clearTimeout(tab._chromeTimer);
   tab._chromeTimer = setTimeout(() => { renderTabs(); if (tab.id === state.activeId) { renderChatHead(); updateComposerUI(); renderInspector(); } renderPermissionHost(); }, 40);
 }
-function scheduleStreamUpdate(tab, item) {
+function scheduleStreamUpdate(tab, item, delta) {
   if (!tab.streamPending) tab.streamPending = new Map();
-  tab.streamPending.set(item.id, item);
+  const batch = tab.streamPending.get(item.id);
+  if (batch) batch.delta += delta;
+  else tab.streamPending.set(item.id, { item, delta });
   if (tab.streamTimer) return;
   tab.streamTimer = setTimeout(() => {
     tab.streamTimer = null;
     const pending = Array.from(tab.streamPending.values()); tab.streamPending.clear();
-    for (const it of pending) {
-      if (!tab.el) continue;
+    for (const { item: it, delta } of pending) {
+      if (!tab.el || !it.streaming) continue;
       const el = tab.el.querySelector(`[data-item-id="${attrSel(it.id)}"]`);
-      if (el && typeof updateStreamingDom === 'function') updateStreamingDom(el, it, tab);
+      if (el) updateStreamingDom(el, it, tab, delta);
     }
     if (state.activeId === tab.id) scrollToBottomIfPinned(tab);
   }, 50);
@@ -96,6 +98,24 @@ function scheduleStreamUpdate(tab, item) {
 function flushStreamPending(tab) {
   if (tab.streamTimer) { clearTimeout(tab.streamTimer); tab.streamTimer = null; }
   if (tab.streamPending) tab.streamPending.clear();
+}
+// A failed/interrupted turn may end without message_stop. Finalize the same
+// items on every exit path so the last batched text and formatting survive.
+function finishStream(tab) {
+  flushStreamPending(tab);
+  if (!tab.stream) return false;
+  let changed = false;
+  for (const blk of Object.values(tab.stream.blocks)) {
+    const item = findItem(tab, blk.itemId);
+    if (!item) continue;
+    if (blk.type === 'tool_use' && item.streamingArgs) {
+      item.streamingArgs = false;
+      try { if (item.inputJson) item.input = JSON.parse(item.inputJson); } catch (err) {}
+      changed = true;
+    } else if (item.streaming) { item.streaming = false; item.done = true; changed = true; }
+  }
+  tab.stream = null;
+  return changed;
 }
 function handleClaudeLog(sid, line) {
   const tab = state.tabs[sid]; if (!tab) return;
@@ -112,6 +132,7 @@ function handleClaudeEvent(sid, ev) {
     case 'user': onUserToolResults(tab, ev); break;
     case 'result': onResult(tab, ev); break;
     case 'control_request': onControlRequest(tab, ev); break;
+    case 'control_cancel_request': finishPermission(tab, ev.request_id, 'cancelled'); break;
     case 'control_response': onControlResponse(tab, ev); break;
     case '__process_exit': onProcessExit(tab, ev); break;
     case '__raw': dbg('claude raw output:', ev.line); break;
@@ -183,6 +204,7 @@ function onStreamEvent(tab, ev) {
     case 'message_start': {
       const mid = (e.message && e.message.id) || ('m-' + shortId());
       ensureMainTurnActive(tab);
+      if (finishStream(tab)) renderTimeline(tab, state.activeId === tab.id);
       tab.stream = { id: mid, blocks: {}, startedAt: Date.now() };
       tab.thinkingTokens = 0; tab.waitingFirstToken = true;
       if (e.message && e.message.usage) { applyPromptUsage(tab, e.message.usage); chromeSoon(tab); }
@@ -214,8 +236,8 @@ function onStreamEvent(tab, ev) {
       const blk = tab.stream && tab.stream.blocks[e.index]; if (!blk) break;
       const item = findItem(tab, blk.itemId); if (!item) break;
       const d = e.delta || {};
-      if (d.type === 'text_delta' && d.text) { item.text += d.text; tab.waitingFirstToken = false; scheduleStreamUpdate(tab, item); }
-      else if (d.type === 'thinking_delta' && d.thinking) { item.text += d.thinking; scheduleStreamUpdate(tab, item); }
+      if (d.type === 'text_delta' && d.text && item.streaming) { item.text += d.text; tab.waitingFirstToken = false; scheduleStreamUpdate(tab, item, d.text); }
+      else if (d.type === 'thinking_delta' && d.thinking && item.streaming) { item.text += d.thinking; scheduleStreamUpdate(tab, item, d.thinking); }
       else if (d.type === 'input_json_delta' && d.partial_json) { item.inputJson = (item.inputJson || '') + d.partial_json; }
       break;
     }
@@ -225,20 +247,7 @@ function onStreamEvent(tab, ev) {
       break;
     }
     case 'message_stop': {
-      let changed = false;
-      if (tab.stream) {
-        for (const k of Object.keys(tab.stream.blocks)) {
-          const blk = tab.stream.blocks[k]; const item = findItem(tab, blk.itemId);
-          if (!item) continue;
-          if (blk.type === 'tool_use' && item.streamingArgs) {
-            item.streamingArgs = false;
-            try { if (item.inputJson) item.input = JSON.parse(item.inputJson); } catch (err) {}
-            changed = true;
-          } else if (item.streaming) { item.streaming = false; item.done = true; changed = true; }
-        }
-        tab.stream = null;
-      }
-      if (changed) { flushStreamPending(tab); renderTimeline(tab, state.activeId === tab.id); }
+      if (finishStream(tab)) renderTimeline(tab, state.activeId === tab.id);
       break;
     }
     default: break;
@@ -345,11 +354,12 @@ function onUserToolResults(tab, ev) {
   }
 }
 function onResult(tab, ev) {
+  clearTimeout(tab._stopTimer); tab._stopTimer = null;
   const subtype = ev.subtype || '';
   const interrupted = !!ev.is_error && (subtype === 'error_during_execution' || /interrupt|abort/i.test(String(ev.terminal_reason || '')));
-  tab.turnActive = false; tab.stopping = false; tab.status = 'idle'; tab.stream = null; tab.waitingFirstToken = false;
+  tab.turnActive = false; tab.stopping = false; tab.status = 'idle'; tab.waitingFirstToken = false;
   tab.permissions = [];
-  flushStreamPending(tab);
+  const finalized = finishStream(tab);
   const u = ev.usage || {};
   // total_cost_usd is cumulative for the current CLI process only; add the baseline captured at process start.
   if (ev.total_cost_usd != null) tab.usage.cost = (Number(tab.costBase) || 0) + (Number(ev.total_cost_usd) || 0);
@@ -385,9 +395,9 @@ function onResult(tab, ev) {
     }
   } else if (state.settings.showTurnSummary !== false) {
     addItem(tab, { id: 'turn-' + shortId(), kind: 'turn', ok: true, turns: ev.num_turns, durationMs: ev.duration_ms, cost: ev.total_cost_usd, ts: Date.now() });
-  }
+  } else if (finalized) renderTimeline(tab, state.activeId === tab.id);
   tab.updatedAt = Date.now(); tab.turnStartedAt = 0;
-  if (state.activeId === tab.id) { renderTimeline(tab, true); scrollToBottomIfPinned(tab, true); }
+  if (state.activeId === tab.id) scrollToBottomIfPinned(tab, true);
   chromeSoon(tab); renderPermissionHost();
   saveSessionSoon(tab, 300);
   tab.gitDirty = true; scheduleGitRefresh(tab);
@@ -450,7 +460,13 @@ function onControlResponse(tab, ev) {
   }
 }
 function onProcessExit(tab, ev) {
-  tab.runtimeAlive = false; tab.runtimePid = null; tab.runtimeEffort = ''; flushStreamPending(tab); tab.stream = null;
+  // A replacement runtime can be started before the old process's queued
+  // events reach the WebView. Ignore that stale exit so it cannot mark the new
+  // conversation as dead.
+  const eventPid = Number(ev && ev.pid) || 0;
+  if (eventPid && tab.runtimePid && Number(tab.runtimePid) !== eventPid) return;
+  clearTimeout(tab._stopTimer); tab._stopTimer = null; tab.stopping = false;
+  tab.runtimeAlive = false; tab.runtimePid = null; tab.runtimeEffort = ''; finishStream(tab);
   tab.permissions = []; tab.pendingControls = {}; tab.waitingFirstToken = false;
   if (typeof collectSubagents === 'function') {
     for (const x of collectSubagents(tab)) {
@@ -477,22 +493,40 @@ function onProcessExit(tab, ev) {
   renderTimeline(tab, state.activeId === tab.id); chromeSoon(tab); renderPermissionHost();
 }
 
-async function resolvePermission(tab, requestId, decision) {
+function finishPermission(tab, requestId, decision) {
   const idx = tab.permissions.findIndex(p => p.requestId === requestId);
   if (idx < 0) return;
-  const p = tab.permissions[idx];
-  tab.permissions.splice(idx, 1);
+  const [p] = tab.permissions.splice(idx, 1);
   const tool = tab.items.find(it => it.kind === 'tool' && it.id === p.toolUseId);
-  if (tool) { tool.needsPermission = false; tool.status = 'running'; tool.permissionDecision = decision; }
-  if (!tab.permissions.length) { tab.status = tab.turnActive ? 'busy' : 'idle'; delete tab.statusBeforePermission; }
+  if (tool) {
+    tool.needsPermission = false;
+    if (tool.status === 'waiting') tool.status = 'running';
+    tool.permissionDecision = decision;
+  }
+  if (!tab.permissions.length && tab.status === 'waiting_permission') {
+    tab.status = tab.turnActive ? 'busy' : 'idle';
+    delete tab.statusBeforePermission;
+  }
+  renderPermissionHost(); updatePermissionUiState(tab);
+}
+async function resolvePermission(tab, requestId, decision) {
+  const p = tab.permissions.find(entry => entry.requestId === requestId);
+  if (!p || p.submitting) return;
+  p.submitting = true;
   const payload = { sessionId: tab.id, requestId: p.requestId };
   if (decision === 'allow' || decision === 'always') {
-    payload.behavior = 'allow'; payload.updatedInput = p.input || {};
+    // No edits were made. Let the host echo the original input for this request.
+    payload.behavior = 'allow';
     if (decision === 'always' && p.suggestions && p.suggestions.length) payload.updatedPermissions = p.suggestions;
   } else { payload.behavior = 'deny'; payload.message = '用户拒绝了此操作。'; }
-  renderPermissionHost(); updatePermissionUiState(tab);
-  try { await hostCall('claude_permission', payload); }
-  catch (e) { toast('提交审批结果失败：' + (e.message || e), 'error'); }
+  try {
+    await hostCall('claude_permission', payload);
+    if (tab.permissions.includes(p)) finishPermission(tab, requestId, decision);
+  } catch (e) {
+    // An invalid approval or a write error must leave the user able to deny.
+    p.submitting = false;
+    if (tab.permissions.includes(p)) toast('提交审批结果失败：' + (e.message || e), 'error');
+  }
 }
 function updatePermissionUiState(tab) {
   if (tab.id === state.activeId) { renderChatHead(); updateComposerUI(); }
@@ -570,15 +604,37 @@ function buildPromptText(text, atts) {
   if (atts && atts.length) t += '\n\n' + atts.map(a => `[附件文件] ${a.path}`).join('\n') + '\n（请按需使用 Read 等工具查看这些附件）';
   return t;
 }
+// A first launch can wait for CLI discovery. A stop or tab close during
+// that wait must prevent the delayed start response from sending a prompt.
+function cancelRuntimeStart(tab) {
+  clearTimeout(tab._stopTimer); tab._stopTimer = null;
+  if (!tab.pendingStart) return;
+  tab.pendingStart = null;
+  tab.runtimeAlive = false; tab.runtimePid = null;
+  tab.turnActive = false; tab.waitingFirstToken = false; tab.status = 'idle';
+  hostCall('claude_close', { sessionId: tab.id }).catch(() => {});
+}
 async function startRuntimeForTab(tab, resume) {
+  if (tab.closed || !tab.turnActive) return false;
   const forkFrom = tab.forkFrom || '';
   const effort = (tab.effort && tab.effort !== 'default') ? tab.effort : '';
   const autocompact = tab.contextLength ? (Number(tab.contextLength) || 0) : 0;
-  const res = await hostCall('claude_start', { sessionId: tab.id, cwd: tab.cwd, permissionMode: tab.permissionMode, model: tab.model || state.settings.defaultModel || '', effort, autocompact, resume: !!resume, forkFrom });
+  const pending = tab.pendingStart = hostCall('claude_start', { sessionId: tab.id, cwd: tab.cwd, permissionMode: tab.permissionMode, model: tab.model || state.settings.defaultModel || '', effort, autocompact, resume: !!resume, forkFrom });
+  let res;
+  try {
+    res = await pending;
+    if (tab.pendingStart !== pending || tab.closed) return false;
+  } catch (e) {
+    if (tab.pendingStart !== pending) return false;
+    throw e;
+  } finally {
+    if (tab.pendingStart === pending) tab.pendingStart = null;
+  }
   tab.runtimeAlive = true; tab.runtimePid = res.pid;
   tab.runtimeEffort = tab.effort || 'default'; tab.needsRestart = false;
   tab.costBase = Number(tab.usage.cost) || 0;
   if (forkFrom) { tab.forkFrom = ''; tab.forked = true; tab.canResume = true; }
+  if (res && res.resumeSkipped) toast('原会话的 Claude 原生记录不可用，已作为新会话开始', 'info', { duration: 3600 });
   return res;
 }
 async function ensureRuntimeAndSend(tab, text, images) {
@@ -595,11 +651,11 @@ async function ensureRuntimeAndSend(tab, text, images) {
     try { await hostCall('claude_send', payload); return; }
     catch (e) { dbg('send while subagents running failed:', e && e.message); tab.runtimeAlive = false; }
   }
-  await startRuntimeForTab(tab, !!tab.canResume);
+  if (!await startRuntimeForTab(tab, !!tab.canResume)) return;
   try { await hostCall('claude_send', payload); return; }
   catch (firstErr) {
     await sleep(180);
-    await startRuntimeForTab(tab, !!tab.canResume);
+    if (!await startRuntimeForTab(tab, !!tab.canResume)) return;
     await hostCall('claude_send', payload);
   }
 }
@@ -613,6 +669,7 @@ async function submitPrompt(tab, text, atts, opts) {
   tab.items.push(item);
   if (tab.kind === 'pristine') tab.kind = 'chat';
   if (tab.autoTitle && (isFirstUser || opts.titleFromPrompt)) { tab.title = cleanTitle(text, 38); tab.autoTitle = false; }
+  clearTimeout(tab._stopTimer); tab._stopTimer = null;
   tab.updatedAt = Date.now(); tab.turnActive = true; tab.turnStartedAt = Date.now(); tab.status = 'starting'; tab.stopping = false;
   tab.waitingFirstToken = true; tab.lastErrorLog = ''; tab.stream = null; tab.thinkingTokens = 0;
   renderTimeline(tab, tab.id === state.activeId);
@@ -624,7 +681,7 @@ async function submitPrompt(tab, text, atts, opts) {
     if (tab.turnActive && tab.status === 'starting') { tab.status = 'busy'; chromeSoon(tab); }
   } catch (e) {
     const emsg = String(e && e.message || e); const isImageErr = emsg.indexOf('图片') >= 0;
-    tab.turnActive = false; tab.status = 'error'; tab.runtimeAlive = false; tab.waitingFirstToken = false;
+    tab.turnActive = false; tab.status = 'error'; tab.runtimeAlive = false; tab.waitingFirstToken = false; finishStream(tab);
     addItem(tab, { id: 'sys-' + shortId(), kind: 'system', tone: 'error', text: isImageErr ? '无法发送图片' : '无法启动或连接 Claude Code', detail: emsg, ts: Date.now() });
     renderTimeline(tab, tab.id === state.activeId);
     if (tab.id === state.activeId) scrollToBottom(tab, true);
@@ -639,7 +696,6 @@ async function sendCurrentMessage() {
   const input = $('#composer-input'); if (!input) return;
   const rawText = input.value.trim(); const pendingAtts = (tab.attachments || []).slice();
   if (!rawText && !pendingAtts.length) { toast('先输入一些内容，或添加图片 / 附件吧', 'info'); return; }
-  const text = rawText;
   if (!tab.cwd) {
     toast('请先选择一个项目文件夹', 'warn', { action: { label: '选择文件夹', fn: () => openWorkspacePicker({ onSelect: (p) => { setWorkspace(p, true); const i = $('#composer-input'); if (i) i.focus(); } }) }, duration: 4500 });
     return;
@@ -651,22 +707,46 @@ async function sendCurrentMessage() {
   const promptText = rawText || (atts.some(a => a.kind === 'image') ? '请查看这张图片。' : '请查看这些附件。');
   await submitPrompt(tab, promptText, atts, { titleFromPrompt: true });
 }
+/** Force-closes the CLI process for a tab and resets its turn state (stop timeout / second Esc). */
+async function forceStopTab(tab, note) {
+  if (!tab || tab.closed) return;
+  clearTimeout(tab._stopTimer); tab._stopTimer = null;
+  try { await hostCall('claude_close', { sessionId: tab.id }); } catch (e) {}
+  tab.runtimeAlive = false; tab.runtimePid = null; tab.turnActive = false; tab.stopping = false;
+  tab.status = tab.items.some(i => i.kind === 'user') ? 'idle' : 'empty';
+  tab.waitingFirstToken = false; tab.permissions = []; tab.pendingControls = {};
+  finishStream(tab);
+  addItem(tab, { id: 'turn-' + shortId(), kind: 'turn', stopped: true, text: note || '已强制停止', ts: Date.now() });
+  if (tab.queue && tab.queue.length) tab.queuePaused = true;
+  renderTimeline(tab, tab.id === state.activeId); renderAllChrome(); renderPermissionHost(); saveSessionSoon(tab, 400);
+}
 async function stopGeneration() {
   const tab = activeTab(); if (!tab) return;
   if (tab.queue && tab.queue.length && isBusyTab(tab)) { tab.queuePaused = true; renderQueueBar(); }
   const pending = tab.permissions.slice();
   for (const p of pending) { try { await resolvePermission(tab, p.requestId, 'deny'); } catch (e) {} }
-  if (!tab.runtimeAlive) { tab.turnActive = false; tab.status = tab.items.some(i => i.kind === 'user') ? 'idle' : 'empty'; tab.waitingFirstToken = false; renderAllChrome(); return; }
-  if (!tab.turnActive) { toast('Claude 当前空闲', 'info'); return; }
-  if (tab.stopping) return; tab.stopping = true;
-  try { await hostCall('claude_interrupt', { sessionId: tab.id }); toast('正在停止生成…', 'info', { duration: 1400 }); chromeSoon(tab); }
-  catch (e) {
-    try { await hostCall('claude_close', { sessionId: tab.id }); } catch (e2) {}
-    tab.runtimeAlive = false; tab.turnActive = false; tab.stopping = false; tab.status = 'idle'; tab.waitingFirstToken = false; tab.permissions = [];
-    addItem(tab, { id: 'turn-' + shortId(), kind: 'turn', stopped: true, text: '已强制停止', ts: Date.now() });
-    if (tab.queue && tab.queue.length) tab.queuePaused = true;
-    renderTimeline(tab, true); renderAllChrome(); renderPermissionHost(); saveSessionSoon(tab, 400);
+  cancelRuntimeStart(tab);
+  if (!tab.runtimeAlive) {
+    tab.turnActive = false; tab.stopping = false; tab.status = tab.items.some(i => i.kind === 'user') ? 'idle' : 'empty'; tab.waitingFirstToken = false;
+    if (finishStream(tab)) renderTimeline(tab, state.activeId === tab.id);
+    renderAllChrome(); return;
   }
+  if (!tab.turnActive) { toast('Claude 当前空闲', 'info'); return; }
+  // A second Esc/stop while the CLI ignores interrupt escalates to a forced close.
+  if (tab.stopping) { await forceStopTab(tab, '已强制停止'); return; }
+  tab.stopping = true;
+  try {
+    await hostCall('claude_interrupt', { sessionId: tab.id });
+    toast('正在停止生成…（再次按 Esc 可强制结束）', 'info', { duration: 1800 }); chromeSoon(tab);
+    clearTimeout(tab._stopTimer);
+    tab._stopTimer = setTimeout(() => {
+      tab._stopTimer = null;
+      if (tab.stopping && tab.turnActive && tab.runtimeAlive) {
+        toast('Claude 未及时响应停止请求，正在强制结束进程…', 'warn', { duration: 3200 });
+        forceStopTab(tab, '已强制停止（超时）');
+      }
+    }, 10000);
+  } catch (e) { await forceStopTab(tab, '已强制停止'); }
 }
 
 /* ---------- Prompt queue: keep working while Claude is busy ---------- */
@@ -677,7 +757,7 @@ function enqueueCurrentMessage() {
   const input = $('#composer-input'); if (!input) return;
   const text = input.value.trim();
   if (!text) { toast('输入一条消息后按 Ctrl+Enter 或点“排队”即可加入队列', 'info', { duration: 2000 }); return; }
-  if (rawText && /^\/clear(\s|$)/.test(rawText)) { toast('/clear 不能加入队列，请先等待当前任务完成', 'warn'); return; }
+  if (/^\/clear(\s|$)/.test(text)) { toast('/clear 不能加入队列，请先等待当前任务完成', 'warn'); return; }
   if (!tab.cwd) { toast('请先选择工作区', 'warn'); return; }
   if (!tab.queue) tab.queue = [];
   if (tab.queue.length >= 20) { toast('队列已满（最多 20 条）', 'warn'); return; }

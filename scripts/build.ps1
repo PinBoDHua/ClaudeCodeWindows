@@ -1,7 +1,19 @@
+param(
+    [switch]$SkipChecks
+)
+
 # Build Claude Code Studio (release) and copy the executable into dist\.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
+
+if (!$SkipChecks) {
+    $checkScript = Join-Path $PSScriptRoot 'check.ps1'
+    Write-Host '==> release checks' -ForegroundColor DarkYellow
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $checkScript
+    if ($LASTEXITCODE -ne 0) { throw "Release checks failed ($LASTEXITCODE)" }
+}
+
 $manifest = Get-Content (Join-Path $root 'Cargo.toml') -Raw
 if ($manifest -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
     throw 'Could not read package version from Cargo.toml'

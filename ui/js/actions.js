@@ -82,7 +82,7 @@ function tabFromDoc(doc) {
   const origin = (m.origin === 'claude' || isNative) ? 'claude' : 'studio';
   const tab = makeTab({
     id: m.id, title: m.title || '未命名会话', cwd: m.cwd || '', createdAt: m.createdAt || Date.now(), updatedAt: m.updatedAt || m.savedAt || Date.now(),
-    items, status: 'idle', origin, autoTitle: false, kind: 'loaded', canResume: true, saved: !isNative,
+    items, status: 'idle', origin, autoTitle: false, kind: 'loaded', canResume: m.resumable !== false, saved: !isNative,
     modelResolved: m.model || '', effort, contextLength, effortExplicit, contextLengthExplicit: ctxExplicit,
     usage: {
       cost: m.cost == null ? null : (Number(m.cost) || 0), turns: Number(m.turns) || 0, contextWindow: Number(m.contextWindow) || 0,
@@ -126,12 +126,13 @@ function activateTab(id, opts) {
 }
 async function closeTab(id, opts) {
   opts = opts || {}; const tab = state.tabs[id]; if (!tab) return false;
-  if (state.subagentView && state.subagentView.tabId === id) { state.subagentView = null; document.body.classList.remove('subagent-view-open'); }
   if (!opts.force && isBusyTab(tab)) {
     const ok = await confirmDialog({ title: '停止并关闭会话？', messageHtml: `「<b>${esc(tab.title)}</b>」正在运行。关闭标签页会立即停止 Claude 的当前任务，已经产生的对话记录会被保存。`, confirmLabel: '停止并关闭', danger: true, iconName: 'alert' });
     if (!ok) return false;
   }
-  if (!opts.skipSave && tab.items.length && !tab.closed) { try { await saveSession(tab); } catch (e) {} }
+  cancelRuntimeStart(tab);
+  if (tab.items.length && !tab.closed && !(await saveSession(tab))) return false;
+  if (state.subagentView && state.subagentView.tabId === id) { state.subagentView = null; document.body.classList.remove('subagent-view-open'); }
   tab.closed = true;
   clearTimeout(tab.saveTimer); clearTimeout(tab._gitTimer); clearTimeout(tab._chromeTimer); if (tab.streamTimer) clearTimeout(tab.streamTimer);
   if (tab.runtimeAlive) { tab.runtimeAlive = false; hostCall('claude_close', { sessionId: tab.id }).catch(() => {}); }
@@ -178,8 +179,7 @@ async function archiveSession(id) {
   if (!ok) return;
   const hint = { title, cwd: tab ? tab.cwd : ((meta && meta.cwd) || ''), updatedAt: tab ? tab.updatedAt : ((meta && meta.updatedAt) || 0), origin: tab ? tab.origin : ((meta && meta.origin) || null) };
   if (tab) {
-    if (tab.items && tab.items.length && !tab.closed) { try { await saveSession(tab); } catch (e) {} }
-    await closeTab(id, { force: true, skipSave: true });
+    if (!(await closeTab(id, { force: true }))) return;
   }
   try { await hostCall('archive_session', { id, hint }); }
   catch (e) { toast('归档失败：' + (e.message || e), 'error'); await refreshSessions(); return; }
@@ -212,8 +212,27 @@ function quoteItem(id) {
   toast('已引用到输入框，可以继续补充你的问题', 'ok', { duration: 1700 });
 }
 async function refreshSessions() {
-  try { const res = await hostCall('list_sessions', {}); state.sessions = res.sessions || []; state.projects = res.projects || state.projects; renderSidebar(); renderProjectSwitch(); }
-  catch (e) { dbg('refreshSessions failed', e && e.message); }
+  try {
+    const res = await hostCall('list_sessions', { offset: 0, limit: 400 });
+    state.sessions = res.sessions || []; state.projects = res.projects || state.projects;
+    state.sessionsTotal = res.total || state.sessions.length; state.sessionsHasMore = !!res.hasMore;
+    renderSidebar(); renderProjectSwitch();
+  } catch (e) { dbg('refreshSessions failed', e && e.message); }
+}
+async function loadMoreSessions() {
+  if (state.sessionsLoading || !state.sessionsHasMore) return;
+  state.sessionsLoading = true;
+  try {
+    const res = await hostCall('list_sessions', { offset: state.sessions.length, limit: 400 });
+    const known = new Set(state.sessions.map(s => s.id));
+    const extra = (res.sessions || []).filter(s => !known.has(s.id));
+    state.sessions = state.sessions.concat(extra);
+    state.sessionsTotal = res.total || state.sessions.length;
+    state.sessionsHasMore = !!res.hasMore;
+    state.projects = res.projects || state.projects;
+    renderSidebar();
+  } catch (e) { toast('加载更早的会话失败：' + (e.message || e), 'error'); }
+  finally { state.sessionsLoading = false; }
 }
 async function exportCurrentSession() {
   const tab = activeTab(); if (!tab || !tab.items.length) { toast('当前会话还没有可导出的内容', 'info'); return; }
@@ -281,6 +300,7 @@ function handleAction(el, e) {
     case 'tab-close': e.stopPropagation(); closeTab(el.dataset.id); break;
     case 'new-tab': startNewSession(); break;
     case 'open-session': openSession(el.dataset.id); break;
+    case 'load-more-sessions': loadMoreSessions(); break;
     case 'load-earlier': { if (tab && typeof expandTimelineEarlier === 'function') expandTimelineEarlier(tab, TL_CHUNK_ITEMS); break; }
     case 'rename-session': e.stopPropagation(); renameSession(el.dataset.id); break;
     case 'archive-session': e.stopPropagation(); archiveSession(el.dataset.id); break;
@@ -443,9 +463,20 @@ function onFilesDropped(paths) {
 async function refreshClaudeInfo(showToast) {
   try {
     const res = await hostCall('claude_refresh', {}); state.claude = res.claude || state.claude;
+    if (!state.ready) return; // The initial probe can finish before bootstrap.
     const tab = activeTab(); if (tab && !tab.items.length) renderTimeline(tab, false);
     renderSideFoot(); renderChatHead(); renderSidebar();
     if (showToast !== false) toast(state.claude.found ? `已检测到 Claude Code ${state.claude.version || ''}` : '仍未检测到 Claude Code CLI，请确认已安装并加入 PATH', state.claude.found ? 'ok' : 'error', { duration: 3600 });
-    if (state.modalOpen && document.querySelector('.settings-tabs')) openSettings('about');
-  } catch (e) { toast('重新检测失败：' + (e.message || e), 'error'); }
+    const about = $('#about-cli');
+    if (about) about.textContent = cliDescription(state.claude);
+  } catch (e) {
+    if (state.claude.detecting) {
+      state.claude = { found: false };
+      if (state.ready) {
+        renderSideFoot();
+        const tab = activeTab(); if (tab && !tab.items.length) renderTimeline(tab, false);
+      }
+    }
+    toast('检测 Claude Code 失败：' + (e.message || e), 'error');
+  }
 }

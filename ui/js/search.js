@@ -16,7 +16,7 @@ function markSearchTerms(text, query) {
   return out;
 }
 function openGlobalSearch(initialQuery) {
-  const gs = { query: '', items: [], active: -1, seq: 0, timer: null, error: '', hint: true, total: 0, scanned: null };
+  const gs = { query: '', items: [], active: -1, seq: 0, timer: null, error: '', hint: true, total: 0, scanned: null, deep: false, nativeTotal: 0 };
   state.gs = gs;
   const html = `<div class="gs-head">${icon('search', 18)}<input id="gs-q" type="text" spellcheck="false" autocomplete="off" placeholder="搜索所有会话内容… 空格分隔多个关键词" value="${esc(initialQuery || '')}"><kbd>Esc</kbd></div>
     <div class="gs-meta" id="gs-meta"></div>
@@ -24,6 +24,11 @@ function openGlobalSearch(initialQuery) {
     <div class="modal-foot"><div class="foot-left">${icon('shield-check', 13)}只读搜索：不会修改任何 Studio 会话或 Claude 终端转录</div><button class="btn btn-ghost" data-action="modal-close">关闭</button></div>`;
   openModal({ className: 'wide gs-modal', html, onClose: () => { if (state.gs === gs) state.gs = null; clearTimeout(gs.timer); } });
   const input = $('#gs-q');
+  const metaEl = $('#gs-meta');
+  if (metaEl) metaEl.addEventListener('click', (e) => {
+    if (!e.target.closest('[data-gs-deep]')) return;
+    gs.deep = true; runGlobalSearch(input.value);
+  });
   input.addEventListener('input', () => { clearTimeout(gs.timer); gs.timer = setTimeout(() => runGlobalSearch(input.value), 200); });
   input.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
@@ -48,11 +53,11 @@ async function runGlobalSearch(query) {
   if (!q) { gs.items = []; gs.active = -1; gs.scanned = null; renderGlobalSearch(); return; }
   const my = ++gs.seq; renderGlobalSearch();
   try {
-    const res = await hostCall('search_sessions', { query: q, limit: 40 });
+    const res = await hostCall('search_sessions', { query: q, limit: 40, maxNative: gs.deep ? 2000 : 120 });
     if (state.gs !== gs || gs.seq !== my) return;
     const items = [];
     (res.results || []).forEach((session, si) => (session.matches || []).forEach((match, mi) => items.push({ session, match, si, mi })));
-    gs.items = items; gs.active = items.length ? 0 : -1; gs.total = res.total || 0; gs.scanned = res.scanned || {};
+    gs.items = items; gs.active = items.length ? 0 : -1; gs.total = res.total || 0; gs.scanned = res.scanned || {}; gs.nativeTotal = Number(res.nativeTotal) || 0;
   } catch (e) { if (state.gs !== gs || gs.seq !== my) return; gs.items = []; gs.active = -1; gs.error = String(e && e.message || e); }
   renderGlobalSearch();
 }
@@ -62,7 +67,9 @@ function renderGlobalSearch() {
   if (gs.error) { meta.innerHTML = `${icon('alert', 13)} 搜索失败`; host.innerHTML = `<div class="gs-empty">${icon('alert', 26)}<b>无法完成搜索</b><span>${esc(gs.error)}</span></div>`; return; }
   if (!gs.scanned) { meta.innerHTML = `${icon('refresh', 13, 'spin')} 正在搜索全部会话…`; host.innerHTML = `<div class="gs-empty">${icon('refresh', 26, 'spin')}<b>正在只读检索…</b></div>`; return; }
   const sc = gs.scanned || {};
-  meta.innerHTML = `${icon('search', 13)} ${gs.items.length ? `找到 <b>${gs.total}</b> 个相关会话` : '没有找到匹配'} · 已检索 ${sc.studio || 0} 个 Studio 会话与 ${sc.native || 0} 条终端会话`;
+  const nativeShown = sc.native || 0; const nativeTotal = Math.max(gs.nativeTotal || 0, nativeShown);
+  const deepHint = (!gs.deep && nativeTotal > nativeShown) ? ` <button class="link-btn gs-deep-btn" data-gs-deep="1">搜索全部原生会话（还有 ${nativeTotal - nativeShown} 条）</button>` : '';
+  meta.innerHTML = `${icon('search', 13)} ${gs.items.length ? `找到 <b>${gs.total}</b> 个相关会话` : '没有找到匹配'} · 已检索 ${sc.studio || 0} 个 Studio 会话与 ${nativeShown}/${nativeTotal} 条终端会话${deepHint}`;
   if (!gs.items.length) { host.innerHTML = `<div class="gs-empty">${icon('search', 26)}<b>没有找到包含这些关键词的会话</b><span>试试更短的关键词，或检查是否启用了已归档的会话。</span></div>`; return; }
   let html = '', lastSi = -1;
   gs.items.forEach((x, idx) => {

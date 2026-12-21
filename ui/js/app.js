@@ -2,10 +2,13 @@
 async function bootApp() {
   applyTheme();
   try {
+    state.claude = { found: false, detecting: true };
+    refreshClaudeInfo(false);
     const data = await hostCall('bootstrap', {});
     state.settings = clampSettings(data.settings);
-    state.projects = data.projects || []; state.sessions = data.sessions || []; state.claude = data.claude || { found: false };
-    state.modelPicker = data.modelPicker || []; state.defaultModel = data.defaultModel || ''; state.paths = data.paths || {}; state.appVersion = data.appVersion || '0.1.0';
+    state.projects = data.projects || []; state.sessions = data.sessions || [];
+    state.sessionsTotal = data.sessionsTotal || state.sessions.length; state.sessionsHasMore = !!data.sessionsHasMore;
+    state.modelPicker = data.modelPicker || []; state.defaultModel = data.defaultModel || ''; state.paths = data.paths || {}; state.appVersion = data.appVersion || '1.0.0';
     { const bv = $('#brand-ver'); if (bv) bv.textContent = 'v' + state.appVersion; }
     state.prompts = Array.isArray(data.prompts) ? data.prompts : [];
     let ws = state.settings.lastWorkspace || '';
@@ -25,20 +28,55 @@ async function bootApp() {
     if (t.cwd && state.settings.inspectorTab === 'files') loadDirEntries(t.cwd);
     if (t.cwd && state.settings.inspectorTab === 'changes') refreshGitForTab(t);
     setTimeout(() => { if (!state.modalOpen) focusComposer(); }, 260);
-    sendDebug(`boot ok v${state.appVersion} cli=${state.claude.found} sessions=${state.sessions.length} size=${window.innerWidth}x${window.innerHeight}`);
+    sendDebug(`boot ok v${state.appVersion} cli=${state.claude.detecting ? 'detecting' : state.claude.found} sessions=${state.sessions.length} size=${window.innerWidth}x${window.innerHeight}`);
   } catch (e) {
     state.bootError = String(e && e.message || e); console.error('[ccs] boot failed', e);
-    const host = $('#timeline'); if (host) host.innerHTML = `<div class="hero"><div class="hero-logo">${sparkLogo(62)}</div><h1>启动遇到问题</h1><div class="hero-sub">无法连接 Rust 后端：${esc(state.bootError)}</div><button class="btn btn-primary" onclick="location.reload()">重新加载</button></div>`;
+    const host = $('#timeline'); if (host) {
+      host.innerHTML = `<div class="hero"><div class="hero-logo">${sparkLogo(62)}</div><h1>启动遇到问题</h1><div class="hero-sub">无法连接 Rust 后端：${esc(state.bootError)}</div><button class="btn btn-primary">重新加载</button></div>`;
+      host.querySelector('button').addEventListener('click', () => location.reload());
+    }
     sendDebug('boot error: ' + state.bootError);
   }
 }
 
+/** Native close requests and the custom titlebar share one save/confirm operation. */
+async function closeWindowSafely() {
+  if (state.closing) return;
+  state.closing = true;
+  let proceed = false;
+  try { proceed = await flushPendingSaves(); }
+  catch (e) { dbg('flushPendingSaves failed', e); }
+  if (!proceed) {
+    try {
+      proceed = await confirmDialog({
+        title: '部分内容尚未保存',
+        messageHtml: '还有会话或设置未写入本地存储。继续关闭会丢失未保存的修改。',
+        confirmLabel: '仍然关闭', cancelLabel: '返回重试', danger: true, iconName: 'alert',
+      });
+    } catch (e) { dbg('close confirmation failed', e); }
+  }
+  try { await hostCall('window', { action: proceed ? 'close' : 'cancelClose' }); }
+  catch (e) { proceed = false; toast('无法完成窗口关闭请求：' + (e.message || e), 'error'); }
+  state.closing = proceed;
+}
+
+// Never let a link navigate the host, including links without our Markdown class.
+function interceptLink(e) {
+  const link = e.target.closest('a[href], area[href]');
+  if (!link) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  if (e.type !== 'click' || !link.matches('a.md-link')) return;
+  const href = safeMarkdownHref(link.getAttribute('href'));
+  if (href) openExternal(href);
+}
+
 function initEvents() {
+  document.addEventListener('click', interceptLink, true);
+  document.addEventListener('auxclick', interceptLink, true);
   document.addEventListener('click', (e) => {
     const backdrop = e.target.closest('[data-modal-backdrop]');
     if (backdrop && e.target === backdrop) { if (state.modalOpen && state.modalOpen.dismissible) { e.preventDefault(); closeModal(); } return; }
-    const mdLink = e.target.closest('a.md-link');
-    if (mdLink) { e.preventDefault(); const href = mdLink.getAttribute('href'); if (href) openExternal(href); return; }
     const inPop = e.target.closest('#active-popover');
     const menuToggle = e.target.closest(POPOVER_TRIGGER_SEL);
     if (state.popover && !inPop && !menuToggle) closePopovers();
@@ -46,7 +84,8 @@ function initEvents() {
     handleAction(el, e);
   });
   document.addEventListener('contextmenu', (e) => {
-    if (e.target.closest('input, textarea, .md-body, .tool-pre, .term-out, .term-cmd, .preview-body, .thinking-text, .user-text, .sys-body')) return;
+    if (e.target.closest('a[href], area[href], .md-body')) { e.preventDefault(); return; }
+    if (e.target.closest('input, textarea, .tool-pre, .term-out, .term-cmd, .preview-body, .thinking-text, .user-text, .sys-body')) return;
     e.preventDefault();
   });
   const sc = $('#timeline-scroll');
@@ -73,8 +112,8 @@ function initEvents() {
   });
   bind('#win-min', () => hostCall('window', { action: 'minimize' }).catch(() => {}));
   bind('#win-max', () => hostCall('window', { action: 'maximize' }).catch(() => {}));
-  bind('#win-close', async () => { try { if (typeof flushPendingSaves === 'function') await flushPendingSaves(); } catch (e) {} hostCall('window', { action: 'close' }).catch(() => {}); });
-  window.addEventListener('pagehide', () => { try { if (typeof flushPendingSaves === 'function') flushPendingSaves(); } catch (e) {} });
+  bind('#win-close', closeWindowSafely);
+  window.addEventListener('pagehide', () => { if (!state.closing) flushPendingSaves().catch(() => {}); });
   bind('#btn-palette', () => openPalette());
   bind('#btn-theme', () => cycleTheme());
   bind('#btn-settings', () => openSettings());
@@ -92,6 +131,7 @@ function initEvents() {
 
   document.addEventListener('keydown', (e) => {
     const ctrl = e.ctrlKey || e.metaKey; const key = e.key; const target = e.target || {};
+    if (key === 'F5' || (ctrl && String(key).toLowerCase() === 'r')) { e.preventDefault(); return; }
     const typing = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable;
     const tab = activeTab();
     if (!state.modalOpen && tab && tab.permissions && tab.permissions.length) {

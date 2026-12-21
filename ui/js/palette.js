@@ -96,12 +96,12 @@ async function copyDiagnosticsReport() {
 }
 function openPalette(prefill) {
   closePopovers();
-  const host = $('#modal-root'); if (!host) return;
   const all = buildPaletteItems(); let filtered = []; let active = 0;
-  host.innerHTML = `<div class="modal-backdrop" data-modal-backdrop="1"><div class="palette" role="dialog" aria-modal="true"><div class="palette-input">${icon('search', 18)}<input id="palette-q" type="text" spellcheck="false" autocomplete="off" placeholder="搜索操作、会话、模型或斜杠命令…" value="${esc(prefill || '')}"><kbd>Esc</kbd></div><div class="palette-list" id="palette-list"></div></div></div>`;
-  state.modalOpen = { dismissible: true, onClose: () => { state.palette = null; } };
+  const html = `<div class="palette" role="dialog" aria-modal="true"><div class="palette-input">${icon('search', 18)}<input id="palette-q" type="text" autofocus spellcheck="false" autocomplete="off" placeholder="搜索操作、会话、模型或斜杠命令…" value="${esc(prefill || '')}"><kbd>Esc</kbd></div><div class="palette-list" id="palette-list"></div></div>`;
+  openModal({ raw: true, html, onClose: () => { state.palette = null; } });
   state.palette = true;
   const input = $('#palette-q'), list = $('#palette-list');
+  if (!input || !list) return;
   const closePalette = () => { if (state.modalOpen) closeModal(true); state.palette = null; };
   const filter = () => {
     const q = input.value.trim();

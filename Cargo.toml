@@ -1,9 +1,11 @@
 [package]
 name = "claude-code-studio"
-version = "0.9.2"
+version = "1.0.0"
 edition = "2021"
 description = "Claude Code Studio — a native Windows desktop cockpit for Claude Code"
 license = "MIT"
+repository = "https://github.com/PinBoDHua/ClaudeCodeWindows"
+documentation = "https://github.com/PinBoDHua/ClaudeCodeWindows#readme"
 
 [dependencies]
 wry = { version = "0.53", features = ["devtools"] }

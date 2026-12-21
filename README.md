@@ -1,7 +1,18 @@
 # Claude Code Studio
 
 > **把 Claude Code 装进一扇为 Windows 精心打磨的原生窗口。**  
-> **v0.9.2** · Rust 后端 + WebView2 前端 · 一个可执行文件 · 无需 Node 运行时 · 零删除安全架构 · 实时上下文占用 · 思考强度 / 上下文长度随时切换 · 子代理独立视图 · 多模态图片输入 · 内置 PowerShell 终端 · 专注模式。
+> **v1.0.0** · Rust 后端 + WebView2 前端 · 一个可执行文件 · 无需 Node 运行时 · 零删除安全架构 · 实时上下文占用 · 思考强度 / 上下文长度随时切换 · 子代理独立视图 · 多模态图片输入 · 内置 PowerShell 终端 · 专注模式。
+
+## 1.0.0 正式版
+
+1.0.0 是 Claude Code Studio 的首个正式版本。此次发布把核心交互、会话持久化、导出安全、错误提示和 Windows 发布产物统一到稳定基线，目标是让日常任务可以直接交给 Studio 持续运行。
+
+- 会话保存失败会在标签页显示未保存状态，并提供立即重试入口，避免内容在后台静默丢失。
+- JSON / Markdown 导出沿用安全文件名与不覆盖策略，诊断报告不包含会话正文。
+- 发布检查包含 Rust 单元测试、Clippy（`-D warnings`）、JavaScript 语法检查与回归测试，以及 release 构建。
+- Windows 可执行文件、标题栏、设置页和导出元数据统一显示 `1.0.0`。
+
+运行 `./scripts/build.ps1` 会先完成格式、测试、Clippy 和 JavaScript 语法检查，再生成 `dist/ClaudeCodeStudio.exe`。只需要快速重建时可使用 `./scripts/build.ps1 -SkipChecks`。
 
 Claude Code Studio 不是终端套壳。它直接驱动本机 `claude` CLI 的 `stream-json` 双向协议，把思考过程、流式回复、工具调用、子代理活动、权限审批、成本与上下文用量，变成一套可视化、可交互、可回看的桌面工作台。
 
@@ -46,7 +57,7 @@ Claude Code Studio 不是终端套壳。它直接驱动本机 `claude` CLI 的 `
 | 能力 | 说明 |
 | --- | --- |
 | **真正的 Claude Code 引擎** | 每个会话都是一个长驻的 `claude -p --input-format stream-json --output-format stream-json` 进程，直接复用你本机的登录状态、模型配置、Skills、Agents、Plugins 与 MCP。 |
-| **流式时间线** | 实时渲染思考摘要、流式 Markdown、代码高亮、工具卡片与每轮完成摘要（步数 / 耗时 / 成本）。 |
+| **流式时间线** | 思考和回复按批追加新文字，回复完成后显示 Markdown、代码高亮和复制按钮。时间线还显示工具卡片和每轮摘要（步数 / 耗时 / 成本）。 |
 | **长会话窗口化渲染** | 超过 140 条消息的会话先只渲染最新 60 条，向上滚动或点击“显示更早的消息”时每批 80 条加载更早历史并保持阅读位置；离屏消息跳过布局，查找（`Ctrl+F`）与全局搜索跳转时自动展开全部历史。原生终端转录只解析时间线需要的记录并缓存解析结果（文件变化自动失效）。 |
 | **实时上下文占用** | 从每次模型请求的 `message_start` / `message_delta` usage 计算上下文占用：请求一发出，顶部上下文环、右侧“上下文 tokens”、输入 / 缓存 / 输出构成与会话累计用量就同步更新；一轮内多次工具调用不会被累计 usage 顶到 100%。原生 Claude 终端会话打开时从转录中的 `assistant` usage、`turnPosition`、`turn_duration` 与 `cost-state` 重建同样的用量面板（主转录与子代理转录按 `message.id` 去重汇总）。 |
 | **思考强度与上下文长度随时切换** | 输入框新增“思考”与“上下文”两个下拉：低 / 中 / 高 / 超高 / 最高通过 `--effort` 启动、并在运行中通过 `apply_flag_settings` 立即热切换；200K / 500K / 1M 通过 `--autocompact` 设定有效上下文窗口，上下文环按所选长度计算；设置中可为新会话配置默认值。 |
@@ -183,6 +194,7 @@ Claude Code Studio 不是终端套壳。它直接驱动本机 `claude` CLI 的 `
 ClaudeCodeWindows/
 ├─ src/
 │  ├─ main.rs      # tao 窗口、程序化图标、WebView2 初始化、拖拽回调与事件循环
+│  ├─ web.rs       # 内置页面和资源、导航限制、IPC 来源检查
 │  ├─ state.rs     # 应用状态、IPC 分发、会话列表与模型选择器解析
 │  ├─ claude.rs    # CLI 探测/重检、stream-json 进程管理、分叉参数、--effort/--autocompact 启动参数、控制请求与权限响应
 │  ├─ native.rs    # ~/.claude/projects 原生转录扫描与解析
@@ -190,7 +202,7 @@ ClaudeCodeWindows/
 │  ├─ fsapi.rs     # 目录浏览、文件搜索/预览、Git、导出、CLAUDE.md 备份编辑与诊断日志
 │  ├─ search.rs    # 只读全局会话搜索：Studio + 原生转录缓存、多关键词评分、片段与定位锚点
 │  ├─ terminal.rs  # ConPTY 内置终端：PowerShell 进程、base64 输出流、写入 / 缩放 / 结束进程树
-│  └─ win.rs       # 无边框窗口的最小化/最大化/关闭 Win32 调用
+│  └─ win.rs       # 窗口操作、Windows 注销通知、子进程清理
 ├─ ui/
 │  ├─ index.html   # 应用外壳
 │  ├─ style.css    # 设计系统（三套主题、动效、响应式）
@@ -205,20 +217,20 @@ ClaudeCodeWindows/
 
 **数据流**
 
-1. 前端通过 `window.ipc.postMessage` 发送 `{cmd, reqId, ...}`；Rust 在 UI 线程处理并返回 Promise 结果。
+1. WebView2 只允许内置首页导航和调用 IPC。前端通过 `window.ipc.postMessage` 发送 `{cmd, reqId, ...}`。后台线程解析请求，分别处理 CLI 探测、Claude 会话、终端、存储、会话读取、搜索、Git 和文件操作。各队列按接收顺序执行，UI 线程负责窗口操作和结果投递。启动不等待 CLI 版本探测，探测进程的等待上限为 3 秒。超过 512 KB 的 IPC 响应不嵌入脚本，而是暂存后由页面通过 ccs:// 协议一次性取回 JSON。
 2. 每个会话对应一个 `Runtime`：stdout 读取线程把 CLI 的每一行 JSON 事件原样推送给前端；stderr 过滤后记录；等待线程在进程退出时上报退出码与最后错误。
 3. 前端 `claude.js` 解释协议事件：`system(init/status/compact_boundary/thinking_tokens/task_started/task_progress/task_updated/task_notification…)`、`stream_event`、`assistant`、`user(tool_result)`、`result`、`control_request(can_use_tool)`、`control_response`。`message_start` / `message_delta` 的 per-request usage 实时更新上下文占用与 Token 构成；`result` 的 usage 计入会话累计总量与成本（成本按进程基准累加，兼容 `--resume` 重启）。
 4. 权限请求由 `answer_permission` 写回 `control_response`；模型 / 权限模式 / 思考强度热切换通过 `set_model` / `set_permission_mode` / `apply_flag_settings` 控制请求完成；思考强度通过 `--effort` 与仅在明确选择时注入的 `--settings` 环境覆盖（清空用户 `CLAUDE_CODE_EFFORT_LEVEL`）保证生效，上下文长度通过 `--autocompact` 生效；停止生成使用 `interrupt`。同一会话的消息优先复用存活的 stream-json 进程，以便保留后台子代理并让 CLI 在子代理完成后自动续写主代理；需要重启（上下文长度/思考强度回默认）时也不会打断运行中的后台子代理。
 5. 会话分叉由 `--resume <源会话> --fork-session --session-id <新会话>` 完成；排队消息由前端队列管理，在每轮正常 `result` 后依次提交，停止时自动暂停。
-6. 会话在用户消息、工具结果与每轮 `result` 后防抖保存，元数据同步到侧边栏索引。
-7. 归档 / 恢复只在 Studio 自己的数据目录内移动文件：Studio 副本 `sessions/<id>.json` ↔ `archive/<id>.json`；Claude 终端记录仅加入/移出应用内的隐藏清单。
+6. 标题栏关闭和 `Alt+F4` 都会先提交会话、设置和当前流式内容，等待保存完成。保存失败可返回重试或确认放弃。Windows 发出注销预告时也会触发保存，系统强制结束进程时无法保证所有数据都已写入。
+7. 归档 / 恢复只在 Studio 自己的数据目录内移动文件：Studio 副本 `sessions/<id>.json` ↔ `archive/<id>.json`；Claude 终端记录仅加入/移出应用内的隐藏清单。每次写入 `store.json` 都在跨进程文件锁（`store.lock`）内先重新读取磁盘最新内容，再合并本次改动，多个 Studio 实例不会互相覆盖；`store.json` 损坏时原文件会被另存为 `store.json.corrupt-*`（不删除），并从 `sessions/*.json` 重建会话索引。Studio 会话归档后若归档文件缺失，恢复会被拒绝并保留回收站条目。
 8. CLAUDE.md 保存先复制旧文件到 `backups/memory/`，再通过同目录临时文件 + 原子替换写入目标；空内容与超长内容会被拒绝。
-9. 全局搜索由 `search_sessions` 完成：只读取 `sessions/<id>.json` 与 `~/.claude/projects/**/*.jsonl`，绝不写入；原生解析结果按文件 mtime + 大小缓存在内存中。
+9. 全局搜索由 `search_sessions` 完成：只读取 `sessions/<id>.json` 与 `~/.claude/projects/**/*.jsonl`，绝不写入；Studio 与原生解析结果都按文件 mtime + 大小缓存在有上限的内存缓存中（256 条）。
 10. 提示词与设置、会话索引一起保存在 `store.json` 的 `prompts` 数组中；“隐藏”只修改条目自身的 `hidden` 标记，从不删除。
 11. 图片消息由 `send_prompt` 读取图片文件、校验格式与 5 MB 上限并编码为 `{"type":"image","source":{"type":"base64",…}}` 内容块，与文本块一起写入 CLI 的 `stream-json` 输入；剪贴板粘贴的图片会先保存为 `pasted-images/` 下全新命名的 PNG/JPEG/GIF/WebP。
 12. 内置终端通过 portable-pty 在 ConPTY 中启动 `powershell.exe -NoLogo -NoProfile`，读取线程把输出按 base64 分块推给前端 xterm.js；输入 / 缩放通过 `term_write` / `term_resize` 写入，重启与应用退出会结束进程树。
 13. 子代理由 `subagents.js` 统一追踪：`system.task_*` 建立/更新子代理状态，带 `parent_tool_use_id` 的完整 `assistant` / `user(tool_result)` 消息写入该 Task / Agent 工具项上的 `subagent.events`（与父工具项一起持久化），卡片内联概览、独立子代理视图、活动列表与右侧检查器共享同一份数据；`--forward-subagent-text` 是实时看到子代理内容的协议基础。
-14. 长会话渲染由 `timeline.js` 的渲染窗口控制：每条标签记录 `_renderFrom`（当前 DOM 中最早的消息下标），`renderTimeline` 只重建 `_renderFrom` 之后的消息；更早的消息通过顶部锚点按批插入（同步调整 `scrollTop` 保持视口锚定），`.item` 使用 `content-visibility: auto` + `contain-intrinsic-size: auto 72px` 让离屏消息不参与布局，渲染完成后若仍处于“贴底”状态会在下一帧与 90 ms 后重新钉到底部，抵消高度估算带来的偏移。原生会话由 `native.rs` 选择性解析（同时汇总主转录与 `subagents/**/*.jsonl` 的 usage）并在 `AppState.native_sessions` 中按 `mtime + 大小 + 子代理文件指纹` 缓存（最多 8 个，LRU 淘汰），转录或子代理文件变化时自动重新解析。
+14. 长会话渲染由 `timeline.js` 的渲染窗口控制：每条标签记录 `_renderFrom`（当前 DOM 中最早的消息下标），`renderTimeline` 只重建 `_renderFrom` 之后的消息；更早的消息通过顶部锚点按批插入（同步调整 `scrollTop` 保持视口锚定），`.item` 使用 `content-visibility: auto` + `contain-intrinsic-size: auto 72px` 让离屏消息不参与布局，渲染完成后若仍处于“贴底”状态会在下一帧与 90 ms 后重新钉到底部，抵消高度估算带来的偏移。原生会话由 `native.rs` 选择性解析（同时汇总主转录与 `subagents/**/*.jsonl` 的 usage）并在 `AppState.native_sessions` 中按 `mtime + 大小 + 子代理文件指纹` 缓存（按估算字节数设 64 MB 上限，LRU 淘汰），转录或子代理文件变化时自动重新解析。
 
 **本地数据位置**
 
@@ -229,7 +241,7 @@ ClaudeCodeWindows/
 | 粘贴的图片 | `%APPDATA%\claude-code-studio\pasted-images\pasted-<时间戳>-<随机>.png`（不覆盖、不自动删除） |
 | 回收站（归档的 Studio 副本） | `%APPDATA%\claude-code-studio\archive\`（旧归档副本保留在 `archive\previous\`） |
 | CLAUDE.md 自动备份 | `%APPDATA%\claude-code-studio\backups\memory\` |
-| 诊断日志（仅关键事件与错误） | `%APPDATA%\claude-code-studio\debug.log` |
+| 诊断日志（仅关键事件与错误；满 2 MB 后继续写入最新的 debug-*.log 轮转文件） | `%APPDATA%\claude-code-studio\debug.log` |
 | Claude Code 原生会话（只读导入） | `%USERPROFILE%\.claude\projects\` |
 
 Studio 不会另存 API Key，也不代理模型请求；所有模型调用均通过你本机已登录的 Claude Code CLI 发出。权限提示音默认关闭；所有审批都由你亲自点击或按键决定。
@@ -238,11 +250,11 @@ Studio 不会另存 API Key，也不代理模型请求；所有模型调用均�
 
 “删除”在这个应用里被降级为“可恢复的归档”，并且写进架构，而不只是写在提示里：
 
-- **零删除系统调用**：`src/` 与 `ui/js/` 中不存在删除文件或目录的调用（`remove_file`、`remove_dir`、`delete_session` 等已全部移除）。会话文件只做移动与原子替换；非 Windows 平台的安全替换模块保留 `fs::rename` 作为回退实现，它不是删除操作。
+- **零删除系统调用**：`src/` 与 `ui/js/` 中不存在删除文件或目录的调用（`remove_file`、`remove_dir`、`delete_session` 等已全部移除；`#[cfg(test)]` 测试代码中的临时目录清理除外）。会话文件只做移动与原子替换；非 Windows 平台的安全替换模块保留 `fs::rename` 作为回退实现，它不是删除操作。
 - **归档 = 移动**：在侧栏归档会话时，Studio 副本从 `sessions/` 移动到 `archive/`，元数据进入 `archived` 列表；如果 `archive/` 已有同名旧副本，会先转入 `archive/previous/` 保留，绝不覆盖。恢复时原路移回；若 `sessions/` 中已存在同 ID 文件，恢复会被拒绝而不是覆盖。
 - **Claude 终端记录只读**：归档一条原生终端会话只会在 Studio 的 `store.json` 中记录一个隐藏条目，不触碰 `~/.claude/projects` 下任何文件；恢复时只是移除该条目。实测归档前后原生转录的 SHA-256、修改时间与大小完全一致，且不会创建归档副本文件。
 - **原子替换，无“先删后写”**：设置、索引与会话保存先写同目录临时文件，再用 Windows `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)` 原子替换；即使写入中断，原文件仍完整可读。
-- **覆盖前先备份**：CLAUDE.md 保存前把旧内容复制到 `backups/memory/`；归档旧副本进入 `archive/previous/`；诊断日志超过 2 MB 时改为新建带时间戳的日志，而不是删除旧日志。
+- **覆盖前先备份**：CLAUDE.md 保存前把旧内容复制到 `backups/memory/`；归档旧副本进入 `archive/previous/`；诊断日志超过 2 MB 后继续写入最新的 debug-*.log 轮转文件，只有该文件也写满 2 MB 才新建下一个，而不是删除旧日志。
 - **CLAUDE.md 保存护栏**：只允许写入“当前工作区 `CLAUDE.md`”或“用户全局 `~/.claude/CLAUDE.md`”两个目标；空内容与超过 400,000 字节的内容直接拒绝；未保存修改切换作用域会弹出确认，取消后草稿仍在；关闭编辑器不会写入磁盘。
 - **没有误删入口**：文件预览、记忆编辑器、回收站均没有删除按钮；自定义右键菜单在非文本区域直接屏蔽。
 - **v0.4 新增功能同样零删除**：全局搜索只读扫描 Studio 会话与原生转录；会话内查找只在内存 DOM 上使用 CSS Highlight API；提示词库只有“隐藏 / 恢复显示”，隐藏条目仍保留在本机 `store.json`；第三套主题不产生任何数据副作用。
@@ -256,7 +268,7 @@ Studio 不会另存 API Key，也不代理模型请求；所有模型调用均�
 
 ## 从源码构建
 
-需要 Rust 稳定版工具链（`x86_64-pc-windows-msvc`）与 WebView2 Runtime。
+需要 Rust 稳定版工具链（`x86_64-pc-windows-msvc`）与 WebView2 Runtime。运行 `scripts/check.ps1` 或默认发布脚本还需 Node.js 18.12+ 来执行语法检查和 `node --test`，无需安装 npm 包。
 
 ```powershell
 # 开发版
@@ -274,22 +286,27 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 ## 设计取舍与已知边界
 
 - **只做“驾驶舱”，不重写 Agent**：模型、工具执行、权限判定与上下文压缩完全交给 Claude Code CLI；Studio 负责把协议变成出色的桌面体验。
-- **审批协议**：`--permission-prompt-tool stdio` 是当前 CLI 中最可靠的宿主审批通道；若未来 CLI 更改控制协议，需要同步调整 `src/claude.rs` 与 `ui/js/claude.js`。
+- **审批协议** 通过 `--permission-prompt-tool stdio` 接收请求。普通批准按进程和请求 ID 回填原始工具参数。请求失效或缺少有效参数时，应用会拒绝提交该批准。
+- **模型与批处理路径** 模型标识限 128 个 ASCII 字符，可用字母、数字和 `._:/@[]-`，开头不能是 `-`。使用 `.cmd` / `.bat` 启动时，路径及参数允许空格，拒绝控制字符、双引号和 `% ! ^ & | < > ( )`。遇到这类安装路径时可使用原生 `claude.exe`。
 - **上下文与思考强度**：上下文占用以最近一次单次请求的 usage 为准（`input + cache_read + cache_creation + output`），不是一轮内多次请求的累计值；上下文长度通过 `--autocompact` 设定 CLI 的有效窗口（最小 100k tokens），顶部上下文环与检查器按所选窗口计算，CLI 自身汇报的模型窗口仍会记录在 `modelUsage.contextWindow`。思考强度选择“默认”时不注入任何覆盖，完全交给 Claude Code 与模型；选择具体档位时会临时清空用户设置中的 `CLAUDE_CODE_EFFORT_LEVEL`，使 `--effort` 与运行中热切换生效。改动上下文长度需要重启 CLI 进程（`--resume` 保留上下文），所以会在下一条消息生效；若此时有后台子代理运行，会等它们结束后再重启。
-- **附件**：文件附件以工作区路径引用的方式随消息发送，由 Claude 按需用 Read 读取；暂不内联图片为视觉输入。
+- **附件**：文件附件以工作区路径引用的方式随消息发送，由 Claude 按需用 Read 读取；图片附件（PNG / JPEG / GIF / WebP，≤ 5 MB，单条最多 10 张）会内联为视觉内容块随消息发送。
 - **原生会话**：导入时只读取 `~/.claude/projects` 中主时间线（跳过 sidechain 子代理记录）；用量统计会额外汇总同一会话目录下 `subagents/**/*.jsonl` 的 token 使用（按 `message.id` 去重），子代理文件变化也会使解析缓存失效。在 Studio 中继续对话后会生成更完整的 Studio 副本。
 - **长会话渲染**：渲染窗口只影响 DOM（首次只渲染最新 60 条）；会话数据 `tab.items`、导出、分叉、统计与子代理视图始终使用完整消息。`Ctrl+F` 查找、全局搜索定位与关闭子代理视图会自动展开所需历史。原生会话解析缓存在应用内存中，终端转录被追加或改写（`mtime` / 大小变化）后会在下次打开时重新解析。
 - **分叉与排队**：分叉要求源会话当前空闲（运行中或等待审批时请先停止），分叉后新分支的用量与成本独立统计；队列最多 20 条，仅保存在当前运行内存中，应用重启后不会保留未发送的排队消息。
 - **拖拽附件**：通过 WebView2 原生 drop 回调获取文件路径，与“引用工作区文件”共用附件与发送管线；文件内容仍由 Claude 按需读取。
 - **成本与 Token**：显示的是 Claude Code CLI 返回值；不同模型供应商的计价口径以 CLI 为准。Claude 终端会话没有实时 `result` 事件，累计成本取转录末尾的 `cost-state.totalCostUSD`（CLI 退出时写入）；会话仍在运行或退出后又有新请求时尚未结算，界面显示 `—` 并在提示中说明，重新打开已结算的会话即可看到成本。本地用量统计只覆盖 Studio 保存的会话。
-- **Git 面板**：需要本机 `git` 在 `PATH` 中；展示的是当前工作区未提交变更与 `HEAD` 差异。
+- **Git 面板**：需要本机 `git` 在 `PATH` 中；展示的是当前工作区未提交变更与 `HEAD` 差异。改动列表最多列出前 500 个文件并提示已截断；未跟踪文件差异只读取前 400,000 字节。
+- **会话列表分页**：侧边栏首次加载最近 400 个会话（Studio 与原生合并排序），列表底部提供“加载更早的会话”，每次再取 400 个；侧边栏标题搜索只过滤已加载的会话，完整内容请用全局搜索。
+- **会话大小上限**：单个 Studio 会话保存时超过 50 MB 会被拒绝并提示先导出再开启新会话，避免一次保存占用过多内存与磁盘。
+- **停止生成**：首次 `interrupt` 后若 10 秒内未收到 `result`，或再次按 Esc / 点击停止，会强制结束该会话的 Claude 进程并复位状态。
+- **恢复与分叉**：会话元数据带 `resumable` 标记（是否存在可续写的原生 CLI 转录）；未发送过的分叉会话重开后首次发送会跳过 `--resume`，作为新会话开始并提示。替换同一会话的运行时会先结束旧进程再启动新进程，避免两个 CLI 同时写同一份原生转录。
 - **归档语义**：会话只能“归档”不能“删除”。Studio 副本在 `sessions/` 与 `archive/` 之间移动；原生会话只做显示隐藏。若未来需要释放磁盘空间，请由用户在应用之外自行处理归档目录。
 - **项目记忆**：记忆编辑器只写两处白名单文件（工作区 `CLAUDE.md` 与用户全局 `~/.claude/CLAUDE.md`）；不会修改 `AGENTS.md`、规则目录或其他配置文件。
-- **全局搜索范围**：Studio 会话最多扫描最近 200 个，原生转录最多 120 条（按修改时间倒序，`mtime + 大小` 缓存解析结果）；每个原生会话最多索引 600 个正文片段，单片段最多 12,000 字符。只搜索用户与 Claude 的正文，不搜索思考过程与工具输出。原生会话命中优先按片段锚点定位，极长或高度重复的文本可能定位到首个包含该锚点的消息。
+- **全局搜索范围**：Studio 会话全部扫描；原生转录默认检索最近 120 条（按修改时间倒序，`mtime + 大小` 缓存解析结果），结果上方提供“搜索全部原生会话”可扩大到最多 2,000 条；每个原生会话最多索引 600 个正文片段，单片段最多 12,000 字符。只搜索用户与 Claude 的正文，不搜索思考过程与工具输出。原生会话命中优先按片段锚点定位，极长或高度重复的文本可能定位到首个包含该锚点的消息。
 - **提示词库**：最多保存 200 条启用提示词；内置模板只读，可“复制为新提示词”；自定义提示词支持编辑与隐藏/恢复，不提供永久删除。
 - **主题与查找**：深海主题仅切换 CSS 变量；会话内查找依赖 Chromium 的 CSS Custom Highlight API（WebView2 159 已支持），最多高亮 400 处命中。
 - **界面缩放**：提供 80% / 90% / 100% / 110% / 120% / 130% 六档，通过 WebView2 原生缩放实现并在启动时恢复；小屏下放大后布局按响应式规则收缩，关闭侧栏或检查器可获得更多空间。
-- **代码块工具栏**：仅在流式完成后的最终 Markdown 渲染中包上语言标签与复制按钮；流式输出期间仍保持轻量的纯 `<pre><code>` 渲染。
+- **回复与外部链接** 流式输出期间只追加纯文本。回复完成后再解析并净化 Markdown，显示代码块工具栏。仅 HTTP 和 HTTPS 链接可交给系统浏览器打开，净化失败时显示转义后的原文。
 - **图片输入**：仅支持 PNG / JPEG / GIF / WebP，单张 ≤ 5 MB，单条消息最多 10 张；是否真正“看懂”图片取决于当前模型是否具备视觉能力；PDF、Office 等文档仍使用文件引用方式。剪贴板粘贴图会永久保存在应用数据目录 `pasted-images/`（按安全原则不自动清理），输入框附件显示缩略图，消息气泡与重载后的历史记录显示图片图标与文件名。
 - **内置终端**：全局单终端（不随标签页切换），固定使用 Windows PowerShell 5.1；隐藏面板保留进程，重启或退出应用会结束进程树；清屏只清显示。终端命令由用户直接负责，不进入 Claude 对话历史，也不受 Claude 审批规则约束；不提供多标签或分屏。
 - **测试隔离**：v0.3 的自动化验收在 `D:ClaudeCodeWindows.test030` 内完成，测试产物统一移入回收站；不写入用户全局记忆文件，也不触碰任何个人目录。

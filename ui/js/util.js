@@ -115,6 +115,7 @@ const ICON_PATHS = {
   bug: '<rect x="8" y="6" width="8" height="14" rx="4"/><path d="M12 6V3M19 10h-3M8 10H5M19 15h-3M8 15H5M18 5l-2.5 2.5M6 5l2.5 2.5"/>',
   flask: '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3"/>',
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  'eye-off': '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 19c-6.4 0-10-7-10-7a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 5c6.4 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.190m-6.72-1.07a3 3 0 1 1-4.24-4.24M1 1l22 22"/>',
   plug: '<path d="M12 22v-5M9 8V2M15 8V2M6 8h12v4a6 6 0 0 1-12 0z"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
   star: '<path d="m12 2.5 2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5L2.5 9.4l6.6-.9z"/>',
@@ -155,40 +156,52 @@ function highlightCode(code, lang) {
   } catch (e) {}
   return null;
 }
+function safeMarkdownHref(href) {
+  if (!/^https?:\/\//i.test(href)) return '';
+  try { return new URL(href).href; } catch (e) { return ''; }
+}
 function renderMarkdown(text, opts) {
-  opts = opts || {};
   const src = String(text == null ? '' : text);
-  let html;
-  try { html = marked.parse(src, { gfm: true, breaks: true }); }
-  catch (e) { return '<p>' + esc(src).replace(/\n/g, '<br>') + '</p>'; }
-  try { html = DOMPurify.sanitize(html, { USE_PROFILES: { html: true } }); } catch (e) {}
-  if (!opts.streaming) {
-    try {
-      const tpl = document.createElement('div');
-      tpl.innerHTML = html;
-      tpl.querySelectorAll('pre').forEach(pre => {
-        const code = pre.querySelector('code'); if (!code) return;
-        const cls = Array.from(code.classList).find(c => c.startsWith('language-'));
-        const lang = cls ? cls.slice(9) : '';
-        if (lang && lang !== 'plaintext') {
-          const hi = highlightCode(code.textContent, lang);
-          if (hi != null) { code.innerHTML = hi; code.classList.add('hljs'); }
-        }
-        const wrap = document.createElement('div'); wrap.className = 'md-code';
-        const bar = document.createElement('div'); bar.className = 'md-code-bar';
-        const label = document.createElement('span'); label.className = 'md-code-lang'; label.textContent = lang || 'text';
-        const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'md-code-copy'; btn.setAttribute('data-action', 'copy-code'); btn.textContent = '复制';
-        bar.appendChild(label); bar.appendChild(btn);
-        pre.parentNode.insertBefore(wrap, pre); wrap.appendChild(bar); wrap.appendChild(pre);
-      });
-      tpl.querySelectorAll('a[href]').forEach(a => {
-        const href = a.getAttribute('href') || '';
-        if (!/^https?:\/\//i.test(href)) a.removeAttribute('href'); else a.classList.add('md-link');
-      });
-      html = tpl.innerHTML;
-    } catch (e) {}
+  if (opts && opts.streaming) return esc(src);
+  try {
+    const html = marked.parse(src, { gfm: true, breaks: true });
+    const tpl = document.createElement('div');
+    // Only application code may create controls with delegated data-action handlers.
+    tpl.appendChild(DOMPurify.sanitize(html, {
+      RETURN_DOM_FRAGMENT: true, ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
+      ALLOWED_TAGS: ['a', 'b', 'blockquote', 'br', 'code', 'del', 'details', 'div', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'i', 'img', 'input', 'kbd', 'li', 'ol', 'p', 'pre', 's', 'span', 'strong', 'sub', 'summary', 'sup', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'u', 'ul'],
+      ALLOWED_ATTR: ['align', 'alt', 'checked', 'class', 'colspan', 'disabled', 'href', 'rowspan', 'src', 'start', 'title', 'type'],
+    }));
+    tpl.querySelectorAll('[class]').forEach(el => {
+      const lang = el.tagName === 'CODE' && Array.from(el.classList).find(c => /^language-[\w.+#-]+$/.test(c));
+      if (lang) el.className = lang; else el.removeAttribute('class');
+    });
+    tpl.querySelectorAll('input').forEach(input => {
+      if (input.type === 'checkbox') input.disabled = true; else input.remove();
+    });
+    tpl.querySelectorAll('a[href]').forEach(a => {
+      const href = safeMarkdownHref(a.getAttribute('href'));
+      if (!href) a.removeAttribute('href');
+      else { a.setAttribute('href', href); a.classList.add('md-link'); }
+    });
+    tpl.querySelectorAll('pre').forEach(pre => {
+      const code = pre.querySelector('code'); if (!code) return;
+      const lang = code.className.slice(9);
+      if (lang && lang !== 'plaintext') {
+        const hi = highlightCode(code.textContent, lang);
+        if (hi != null) { code.innerHTML = hi; code.classList.add('hljs'); }
+      }
+      const wrap = document.createElement('div'); wrap.className = 'md-code';
+      const bar = document.createElement('div'); bar.className = 'md-code-bar';
+      const label = document.createElement('span'); label.className = 'md-code-lang'; label.textContent = lang || 'text';
+      const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'md-code-copy'; btn.setAttribute('data-action', 'copy-code'); btn.textContent = '复制';
+      bar.appendChild(label); bar.appendChild(btn);
+      pre.parentNode.insertBefore(wrap, pre); wrap.appendChild(bar); wrap.appendChild(pre);
+    });
+    return tpl.innerHTML;
+  } catch (e) {
+    return '<p>' + esc(src).replace(/\n/g, '<br>') + '</p>';
   }
-  return html;
 }
 function codeBlockHtml(code, lang) {
   const hi = highlightCode(code, lang);

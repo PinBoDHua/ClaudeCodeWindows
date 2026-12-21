@@ -225,23 +225,53 @@ function contextMenuHtml(tab) {
 }
 
 /* ---------- Modal framework ---------- */
+function modalFocusables(box) {
+  if (!box) return [];
+  return Array.from(box.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+    .filter(el => !el.hidden && (typeof el.getClientRects !== 'function' || el.getClientRects().length > 0));
+}
 function openModal(opts) {
-  closePopovers(); closeModal(true);
+  closePopovers();
+  const prevFocus = document.activeElement && typeof document.activeElement.focus === 'function' ? document.activeElement : null;
+  closeModal(true);
   const host = $('#modal-root'); if (!host) return null;
   const dismissible = opts.dismissible !== false;
-  host.innerHTML = `<div class="modal-backdrop" data-modal-backdrop="1"><div class="modal ${opts.className || ''}" role="dialog" aria-modal="true">${opts.html}</div></div>`;
-  state.modalOpen = { dismissible, beforeClose: opts.beforeClose || null, onClose: opts.onClose || null };
-  const box = host.querySelector('.modal');
+  const inner = opts.raw ? opts.html : `<div class="modal ${opts.className || ''}" role="dialog" aria-modal="true">${opts.html}</div>`;
+  host.innerHTML = `<div class="modal-backdrop" data-modal-backdrop="1">${inner}</div>`;
+  state.modalOpen = { dismissible, beforeClose: opts.beforeClose || null, onClose: opts.onClose || null, prevFocus };
+  const box = host.querySelector('.modal, .palette');
+  const app = $('#app'); if (app) { try { app.inert = true; } catch (e) {} app.setAttribute('aria-hidden', 'true'); }
+  // Keep keyboard focus inside the dialog while it is open.
+  host.onkeydown = (e) => {
+    if (e.key !== 'Tab') return;
+    const items = modalFocusables(box);
+    if (!items.length) { e.preventDefault(); return; }
+    const first = items[0], last = items[items.length - 1];
+    if (!box.contains(document.activeElement)) { e.preventDefault(); first.focus(); return; }
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  };
+  if (box) {
+    if (!box.hasAttribute('tabindex')) box.setAttribute('tabindex', '-1');
+    const bodyTarget = box.querySelector('.modal-body input:not([disabled]):not([type="hidden"]), .modal-body textarea:not([disabled]), .modal-body select:not([disabled])');
+    const target = box.querySelector('[autofocus]') || bodyTarget || modalFocusables(box)[0] || box;
+    try { target.focus({ preventScroll: true }); } catch (e) {}
+  }
   if (opts.onMount) { try { opts.onMount(box); } catch (e) { dbg('modal mount error', e); } }
   return box;
 }
 function closeModal(force) {
-  const m = state.modalOpen; if (!m) { closePopovers(); const h = $('#modal-root'); if (force && h) h.innerHTML = ''; return; }
+  const m = state.modalOpen; const h = $('#modal-root');
+  if (!m) { closePopovers(); if (force && h) h.innerHTML = ''; return; }
   if (!force && !m.dismissible) return;
   if (!force && m.beforeClose) { try { if (m.beforeClose() === false) return; } catch (e) { dbg('beforeClose error', e); } }
   state.modalOpen = null;
   closePopovers();
-  const host = $('#modal-root'); if (host) host.innerHTML = '';
+  if (h) { h.innerHTML = ''; h.onkeydown = null; }
+  const app = $('#app'); if (app) { try { app.inert = false; } catch (e) {} app.removeAttribute('aria-hidden'); }
+  if (m.prevFocus && document.contains && document.contains(m.prevFocus)) {
+    try { m.prevFocus.focus({ preventScroll: true }); } catch (e) {}
+  }
   if (m.onClose) { try { m.onClose(); } catch (e) {} }
 }
 function modalHeadHtml(title, sub, ic, tone, closable) {
@@ -398,6 +428,10 @@ const SHORTCUTS = [
   ['Enter', '发送消息（可改为 Ctrl Enter）'], ['Shift Enter', '输入换行'], ['Ctrl Enter', '任务进行中：加入排队队列'], ['Esc', '停止生成 / 拒绝审批 / 关闭弹层'],
   ['Ctrl S', '保存记忆或提示词编辑器'], ['Ctrl + = / - / 0', '放大 / 缩小 / 重置界面缩放'], ['Ctrl `', '打开 / 收起内置终端'], ['Ctrl V', '在输入框粘贴剪贴板图片'],
 ];
+function cliDescription(cli) {
+  if (cli.detecting) return '正在检测 Claude Code…';
+  return cli.found ? 'v' + (cli.version || '未知版本') + ' · ' + truncate(cli.path, 46) : '未检测到，请先安装 Claude Code';
+}
 function openSettings(initialTab) {
   const s = state.settings; const cli = state.claude || {}; const paths = state.paths || {};
   const zoomOptions = [0.8, 0.9, 1.0, 1.1, 1.2, 1.3].map(z => ({ value: String(z), label: Math.round(z * 100) + '%' }));
@@ -435,9 +469,9 @@ function openSettings(initialTab) {
         ${settingRowHtml('发送快捷键', '选择 Enter 或 Ctrl+Enter 发送消息；Shift+Enter 始终换行。', segSettingHtml('send-key', [['enter', 'Enter 发送'], ['ctrl-enter', 'Ctrl+Enter 发送']], s.sendKey || 'enter'))}
       </div>
       <div class="set-pane hidden" data-pane="about">
-        <div class="about-card"><div class="about-logo">${sparkLogo(58)}</div><div class="about-name">Claude Code Studio</div><div class="about-ver">v${esc(state.appVersion || '0.1.0')} · Rust + WebView2 原生桌面版</div><div class="about-desc">把 Claude Code 的强大能力装进一扇为 Windows 精心打磨的窗口：流式对话、工具调用可视化、逐次权限审批、会话恢复、文件与 Git 检查器，尽在掌控。</div></div>
+        <div class="about-card"><div class="about-logo">${sparkLogo(58)}</div><div class="about-name">Claude Code Studio</div><div class="about-ver">v${esc(state.appVersion || '1.0.0')} · Rust + WebView2 原生桌面版</div><div class="about-desc">把 Claude Code 的强大能力装进一扇为 Windows 精心打磨的窗口：流式对话、工具调用可视化、逐次权限审批、会话恢复、文件与 Git 检查器，尽在掌控。</div></div>
         <div class="about-grid">
-          <div class="about-tile"><b>Claude Code CLI</b><span>${cli.found ? 'v' + esc(cli.version || '未知版本') + ' · ' + esc(truncate(cli.path, 46)) : '未检测到，请先安装 Claude Code'}</span></div>
+          <div class="about-tile"><b>Claude Code CLI</b><span id="about-cli">${esc(cliDescription(cli))}</span></div>
           <div class="about-tile"><b>数据目录</b><span>${esc(paths.appDir || '')}</span></div>
           <div class="about-tile"><b>Claude 会话记录</b><span>${esc(paths.claudeProjects || '')}</span></div>
           <div class="about-tile"><b>当前默认模型</b><span>${esc(state.defaultModel ? shortActualModel(state.defaultModel) : '由 Claude Code 设置决定')}</span></div>

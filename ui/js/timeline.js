@@ -142,7 +142,6 @@ function scrollToBottom(tab, force) {
 }
 function scrollToBottomIfPinned(tab, allowAuto) {
   if (!tab || tab.id !== state.activeId) return;
-  if (!tab._pinned && !(allowAuto && tab._pinned === undefined)) return;
   if (!tab._pinned) return;
   if (state.settings.autoScroll === false && !allowAuto) return;
   const sc = $('#timeline-scroll'); if (!sc) return;
@@ -191,6 +190,9 @@ function renderTimeline(tab, _unused) {
   const prevTop = sc ? sc.scrollTop : 0;
   const prevLeft = sc ? sc.scrollLeft : 0;
   tab._renderFrom = timelineWindowFrom(tab);
+  // This rebuild already includes every pending delta, including when a
+  // timeline refresh unrelated to streaming runs between two batches.
+  if (tab.streamTimer) flushStreamPending(tab);
   tab.el.innerHTML = buildTimelineHtml(tab, tab._renderFrom);
   tab.el.classList.toggle('empty-hero', tab.items.length === 0);
   tab._rendered = true;
@@ -225,13 +227,15 @@ function heroHtml(tab) {
   const ws = tab.cwd || state.workspace || '';
   const wsName = ws ? basename(ws) : '';
   const cliOk = !!cli.found;
+  const detecting = cli.detecting === true;
+  const cliLabel = detecting ? '正在检测 Claude Code CLI…' : cliOk ? 'Claude Code ' + esc(cli.version || '已就绪') : '未检测到 Claude Code CLI';
   const meta = `<div class="hero-meta">
-      <span class="${cliOk ? 'ok' : 'bad'}">${icon(cliOk ? 'check-circle' : 'alert', 14)}${cliOk ? 'Claude Code ' + esc(cli.version || '已就绪') : '未检测到 Claude Code CLI'}</span>
+      <span class="${detecting ? '' : cliOk ? 'ok' : 'bad'}">${icon(detecting ? 'refresh' : cliOk ? 'check-circle' : 'alert', 14)}${cliLabel}</span>
       <span>${icon('shield', 14)}权限由你掌控</span>
       <span>${icon('history', 14)}会话保存在本地</span>
       <span>${icon('folder', 14)}${ws ? esc(truncate(wsName, 24)) : '尚未选择工作区'}</span>
     </div>`;
-  const cliWarn = cliOk ? '' : `<div class="hero-warn">${icon('alert', 15)}<span>还没有检测到 Claude Code CLI。请先安装并登录 Claude Code，然后重新检测。</span><button class="btn btn-ghost" data-action="refresh-cli">${icon('refresh', 13)}重新检测</button></div>`;
+  const cliWarn = cliOk || detecting ? '' : `<div class="hero-warn">${icon('alert', 15)}<span>还没有检测到 Claude Code CLI。请先安装并登录 Claude Code，然后重新检测。</span><button class="btn btn-ghost" data-action="refresh-cli">${icon('refresh', 13)}重新检测</button></div>`;
   let body;
   if (!ws) {
     body = `<div class="hero-ws-empty"><p>Claude Code 需要一个项目文件夹作为工作区，才能读取代码、运行命令并保存修改。</p><button class="btn btn-primary" data-action="pick-workspace">${icon('folder-open', 15)}选择项目文件夹</button></div>`;
@@ -241,7 +245,7 @@ function heroHtml(tab) {
   return `<div class="hero">
       <div class="hero-logo">${sparkLogo(62)}</div>
       <h1>${greetingText()}，想一起构建什么？</h1>
-      <div class="hero-sub">${ws ? `Claude Code 已就绪，正在 <code>${esc(wsName)}</code> 中待命。描述你的目标，剩下的交给它。` : '选择工作区后，Claude Code 就可以开始工作了。'}</div>
+      <div class="hero-sub">${ws ? (cliOk && !detecting ? `Claude Code 已就绪，正在 <code>${esc(wsName)}</code> 中待命。描述你的目标，剩下的交给它。` : `当前工作区 <code>${esc(wsName)}</code>`) : '选择工作区后，Claude Code 就可以开始工作了。'}</div>
       ${cliWarn}
       ${body}${meta}
     </div>`;
@@ -283,9 +287,20 @@ function renderThinkingHtml(it, tab) {
     <button class="thinking-head" data-action="toggle-thinking" data-id="${esc(it.id)}"><span class="th-ic">${icon('brain', 14)}</span><span class="thinking-title">${it.streaming ? '正在思考…' : '思考过程'}</span><span class="thinking-meta">${meta}</span><span class="thinking-chev">${icon('chevron-down', 15)}</span></button>
     <div class="thinking-body"><div class="thinking-text">${esc(it.text || '…')}</div></div></div></div>`;
 }
+// The CLI may report the same text via message_stop, assistant and result.
+// Reuse the formatted HTML across timeline rebuilds without persisting it.
+const assistantHtmlCache = new WeakMap();
 function renderAssistantHtml(it, tab) {
   const streaming = !it.done && it.streaming;
-  const html = renderMarkdown(it.text || '', { streaming });
+  const text = it.text || '';
+  const cached = assistantHtmlCache.get(it);
+  let html;
+  if (streaming) html = renderMarkdown(text, { streaming: true });
+  else if (cached && cached.text === text) html = cached.html;
+  else {
+    html = renderMarkdown(text);
+    assistantHtmlCache.set(it, { text, html });
+  }
   const actions = streaming ? '' : `<div class="msg-actions"><button class="msg-act" data-action="quote-item" data-id="${esc(it.id)}">${icon('corner-down-left', 13)}引用</button><button class="msg-act" data-action="copy-item" data-id="${esc(it.id)}">${icon('copy', 13)}复制</button>${it.ts ? `<span class="msg-time">${fmtTime(it.ts)}</span>` : ''}</div>`;
   return `<div class="item assistant-item msg-assistant" data-item-id="${esc(it.id)}"><div class="ai-avatar">${icon('spark', 17)}</div><div class="assistant-main ${streaming ? 'streaming' : ''}"><div class="md-body">${html || (streaming ? '' : '<p class="muted">（空响应）</p>')}</div>${actions}</div></div>`;
 }
@@ -298,19 +313,22 @@ function renderTurnHtml(it) {
   if (it.cost != null) parts.push(fmtCost(it.cost));
   return `<div class="item turn-sep"><span class="line"></span><span class="turn-pill">${icon('check', 11)}已完成${parts.length ? ' · ' + parts.join(' · ') : ''}</span><span class="line"></span></div>`;
 }
-function updateStreamingDom(el, it, tab) {
+function appendStreamText(el, it, delta) {
   if (!el) return;
+  // Replace the initial placeholder, then append only new characters to a
+  // single text node so in-conversation find also sees cross-batch matches.
+  if (!el.firstChild || it.text.length === delta.length) el.textContent = it.text;
+  else el.firstChild.appendData(delta);
+}
+function updateStreamingDom(el, it, tab, delta) {
+  if (!el || !it.streaming || it.done) return;
   if (it.kind === 'thinking') {
-    const textEl = el.querySelector('.thinking-text'); if (textEl) textEl.textContent = it.text || '…';
+    const textEl = el.querySelector('.thinking-text'); appendStreamText(textEl, it, delta);
     const meta = el.querySelector('.thinking-meta'); const tokens = Math.max(1, Math.round((it.text || '').length / 3.5));
     if (meta) meta.textContent = `${fmtNum(tokens)} tokens · 实时`;
-    if (it.streaming) { el.classList.add('streaming'); pinThinkingText(tab, textEl); }
-    else { el.classList.remove('streaming'); const t = el.querySelector('.thinking-title'); if (t) t.textContent = '思考过程'; }
+    pinThinkingText(tab, textEl);
   } else if (it.kind === 'assistant') {
-    const main = el.querySelector('.assistant-main'); if (!main) return;
-    const body = main.querySelector('.md-body');
-    if (body) body.innerHTML = renderMarkdown(it.text || '', { streaming: true });
-    if (it.streaming) main.classList.add('streaming'); else main.classList.remove('streaming');
+    appendStreamText(el.querySelector('.assistant-main.streaming .md-body'), it, delta);
   }
 }
 
@@ -446,7 +464,7 @@ function toolBodyHtml(it, d) {
   if (inp && inp !== '{}') parts.push(`<div class="tool-sec-title"><span>调用参数</span></div><pre class="tool-pre">${esc(JSON.stringify(input, null, 2).slice(0, 20000))}</pre>`);
   parts.push(`<div class="tool-sec-title"><span>输出</span></div>${toolResultBlock(it)}`);
   if (it.result) parts.push(`<div class="tool-actions"><button class="tool-link-btn" data-action="copy-tool-result" data-id="${esc(it.id)}">${icon('copy', 12)}复制输出</button></div>`);
-  return parts.join('') + (d.kind === 'generic' && d.fp && (it.name === 'Glob' || it.name === 'Grep') ? '' : '');
+  return parts.join('');
 }
 
 function renderToolCard(it, tab) {
