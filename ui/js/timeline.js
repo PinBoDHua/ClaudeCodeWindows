@@ -49,78 +49,166 @@ function ensureTabEl(tab) {
       tab._thinkScroll.set(id, t.scrollTop);
     }, { capture: true, passive: true });
   }
-  if (!tab._rendered) renderTimeline(tab, false);
+  if (!tab._rendered || tab._showThinking !== state.settings.showThinking ||
+      tab._expandThinking !== state.settings.expandThinking) paintTimeline(tab);
   return tab.el;
 }
-function timelineWindowFrom(tab) {
-  const n = tab && tab.items ? tab.items.length : 0;
-  if (n <= TL_FULL_LIMIT) return 0;
-  if (tab._renderFrom == null) return Math.max(0, n - TL_TAIL_ITEMS);
-  return Math.max(0, Math.min(tab._renderFrom, n));
+
+// Offsets refer to the original items (including hidden thinking blocks), so
+// search, live updates and both paging directions use the same coordinates.
+function timelineOffset(tab, start, count) {
+  const n = tab.items.length;
+  if (state.settings.showThinking !== false) return Math.max(0, Math.min(n, start + count));
+  let i = start;
+  while (count < 0 && i > 0) { if (tab.items[--i].kind !== 'thinking') count++; }
+  while (count > 0 && i < n) { if (tab.items[i++].kind !== 'thinking') count--; }
+  return i;
+}
+function timelineWindow(tab) {
+  const n = tab.items.length;
+  if (n <= TL_FULL_LIMIT) return { from: 0, to: n };
+  const from = tab._renderFrom;
+  // A new tab starts at zero. Roll the window forward as it grows, but keep
+  // the reader's window fixed when newer messages arrive below it.
+  if (from == null || (tab._pinned !== false && n - from > TL_FULL_LIMIT)) {
+    return { from: timelineOffset(tab, n, -TL_TAIL_ITEMS), to: n };
+  }
+  return { from, to: Math.min(tab._renderTo ?? n, timelineOffset(tab, from, TL_FULL_LIMIT)) };
 }
 function earlierAnchorHtml(from) {
   if (from <= 0) return '';
   return `<div class="tl-earlier"><button type="button" class="tl-earlier-btn" data-action="load-earlier" title="加载更早的消息">${icon('history', 14)}<span>显示更早的 ${fmtFull(from)} 条消息</span><kbd>向上滚动自动加载</kbd></button></div>`;
 }
-function earlierSentinel(tab) { return tab && tab.el ? tab.el.querySelector(':scope > .tl-earlier') : null; }
-let _earlierObserver = null;
-function observeEarlierSentinel(tab) {
+function laterAnchorHtml(remaining) {
+  if (remaining <= 0) return '';
+  return `<div class="tl-later"><button type="button" class="tl-earlier-btn" data-action="load-later">${icon('arrow-down', 14)}<span>显示后续 ${fmtFull(remaining)} 条消息</span><kbd>向下滚动自动加载</kbd></button></div>`;
+}
+let timelineObserver = null;
+// A single Write preview can contain thousands of syntax spans. Keep the
+// escaped source available immediately, then color only visible previews.
+// While finding, keep one text node per preview so token boundaries cannot
+// change matches or invalidate the active DOM ranges.
+let previewObserver = null;
+function clearPreviewColors(code) {
+  if (!code.classList.contains('hljs')) return;
+  code.replaceChildren(code.textContent);
+  code.classList.remove('hljs');
+}
+function observeCodePreviews(root) {
   if (typeof IntersectionObserver !== 'function') return;
-  const sc = $('#timeline-scroll'); if (!sc) return;
-  if (!_earlierObserver) {
-    _earlierObserver = new IntersectionObserver((entries) => {
-      for (const en of entries) {
-        if (!en.isIntersecting) continue;
-        const t = activeTab();
-        if (!t || t.id !== state.activeId || earlierSentinel(t) !== en.target) continue;
-        expandTimelineEarlier(t, TL_CHUNK_ITEMS);
+  if (!previewObserver) {
+    previewObserver = new IntersectionObserver(entries => {
+      for (const { target, isIntersecting } of entries) {
+        if (!target.isConnected || state.find.query) continue;
+        if (isIntersecting && !target.classList.contains('hljs')) {
+          const html = highlightCode(target.textContent, target.dataset.previewLang);
+          if (html != null) { target.innerHTML = html; target.classList.add('hljs'); }
+        } else if (!isIntersecting) clearPreviewColors(target);
       }
-    }, { root: sc, rootMargin: '600px 0px 0px 0px', threshold: 0 });
+    }, { root: $('#timeline-scroll') });
   }
-  _earlierObserver.disconnect();
-  if (tab && tab.id === state.activeId) { const s = earlierSentinel(tab); if (s) _earlierObserver.observe(s); }
+  previewObserver.disconnect();
+  if (!root) return;
+  for (const code of root.querySelectorAll('code[data-preview-lang]')) {
+    if (!state.find.query) previewObserver.observe(code);
+    else clearPreviewColors(code);
+  }
 }
-function expandTimelineEarlier(tab, count) {
-  if (!tab || !tab.el) return false;
-  const from = timelineWindowFrom(tab);
-  if (from <= 0) { observeEarlierSentinel(tab); return false; }
-  const nextFrom = Math.max(0, from - (count || TL_CHUNK_ITEMS));
-  const sc = tab.id === state.activeId ? $('#timeline-scroll') : null;
-  const beforeH = sc ? sc.scrollHeight : 0; const beforeTop = sc ? sc.scrollTop : 0;
-  const holder = document.createElement('div');
-  holder.innerHTML = earlierAnchorHtml(nextFrom) + timelineItemsHtml(tab, nextFrom, from);
-  const frag = document.createDocumentFragment();
-  while (holder.firstChild) frag.appendChild(holder.firstChild);
-  const oldAnchor = earlierSentinel(tab);
-  if (oldAnchor && oldAnchor.parentNode === tab.el) tab.el.replaceChild(frag, oldAnchor); else tab.el.insertBefore(frag, tab.el.firstChild);
+function observeTimelineEdges(tab) {
+  observeCodePreviews(tab?.el);
+  if (typeof IntersectionObserver !== 'function') return;
+  if (!timelineObserver) {
+    timelineObserver = new IntersectionObserver(entries => {
+      const t = activeTab();
+      if (!t || state.subagentView) return;
+      for (const en of entries) {
+        if (!en.isIntersecting || en.target.parentNode !== t.el) continue;
+        pageTimeline(t, en.target.classList.contains('tl-earlier'));
+        break;
+      }
+    }, { root: $('#timeline-scroll'), rootMargin: '600px 0px' });
+  }
+  timelineObserver.disconnect();
+  if (tab && tab.id === state.activeId) {
+    for (const edge of tab.el.querySelectorAll(':scope > .tl-earlier, :scope > .tl-later')) timelineObserver.observe(edge);
+  }
+}
+function timelineItemEl(tab, index) {
+  return tab.el.querySelector(':scope > [data-tl-index="' + index + '"]');
+}
+// Absolute scrollTop is unstable when offscreen cards revert to estimated
+// heights on remount. Save a visible message and its offset in the viewport.
+function timelineAnchor(tab, sc) {
+  const top = sc.getBoundingClientRect().top;
+  const items = tab.el.children;
+  let lo = 0, hi = items.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (items[mid].getBoundingClientRect().bottom < top) lo = mid + 1;
+    else hi = mid;
+  }
+  const el = items[lo]?.matches('[data-tl-index]') ? items[lo] : items[lo + 1];
+  return el ? { index: Number(el.dataset.tlIndex), offset: el.getBoundingClientRect().top - top } : null;
+}
+function restoreTimelineAnchor(tab, sc, anchor) {
+  const el = anchor && timelineItemEl(tab, anchor.index);
+  if (!el) { sc.scrollTop = tab.scrollTop || 0; return; }
+  // The first pass uses estimated offscreen heights. Correct after layout
+  // only while the reader hasn't moved or switched to another viewport.
+  let top;
+  const align = () => {
+    sc.scrollTop += el.getBoundingClientRect().top - sc.getBoundingClientRect().top - anchor.offset;
+    top = tab.scrollTop = sc.scrollTop;
+  };
+  align();
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (tab === activeTab() && !state.subagentView && el.isConnected && sc.scrollTop === top) align();
+  }));
+}
+function pageTimeline(tab, earlier) {
+  if (!tab || !tab.el || state.subagentView) return;
+  const n = tab.items.length, from = tab._renderFrom, to = tab._renderTo ?? n;
+  if (earlier ? !from : to >= n) return;
+  const sc = $('#timeline-scroll');
+  const anchor = timelineAnchor(tab, sc);
+  const start = earlier ? timelineOffset(tab, from, -TL_CHUNK_ITEMS) : to;
+  const end = earlier ? from : timelineOffset(tab, to, TL_CHUNK_ITEMS);
+  const nextFrom = earlier ? start : Math.max(from, timelineOffset(tab, end, -TL_FULL_LIMIT));
+  const nextTo = earlier ? Math.min(to, timelineOffset(tab, start, TL_FULL_LIMIT)) : end;
+  const html = timelineItemsHtml(tab, start, end);
+  // Newly mounted items already contain pending text. Overlapping items
+  // retain their old DOM and still need their queued deltas.
+  if (tab.streamPending?.size) {
+    for (let i = start; i < end; i++) tab.streamPending.delete(tab.items[i].id);
+  }
+  // Reuse the overlapping cards, including their inner scroll positions.
+  for (const el of Array.from(tab.el.children)) {
+    const i = Number(el.dataset.tlIndex);
+    if (!(i >= nextFrom && i < nextTo)) el.remove();
+  }
+  tab.el.insertAdjacentHTML(earlier ? 'afterbegin' : 'beforeend', html);
+  if (nextFrom) tab.el.insertAdjacentHTML('afterbegin', earlierAnchorHtml(nextFrom));
+  if (nextTo < n) tab.el.insertAdjacentHTML('beforeend', laterAnchorHtml(n - nextTo));
   tab._renderFrom = nextFrom;
-  if (sc) {
-    // Keep the message the user is reading in place while older history is prepended.
-    sc.scrollTop = beforeTop + (sc.scrollHeight - beforeH);
-    tab.scrollTop = sc.scrollTop; tab._pinned = false;
-    updateScrollButton();
-    observeEarlierSentinel(tab);
-  }
-  return true;
+  tab._renderTo = nextTo < n ? nextTo : null;
+  tab._pinned = false;
+  restoreTimelineAnchor(tab, sc, anchor);
+  observeTimelineEdges(tab);
+  updateScrollButton();
+  if (typeof refreshFindHighlights === 'function') refreshFindHighlights(tab);
 }
-function expandTimelineAll(tab) {
-  if (!tab || !tab.el) return false;
-  if (timelineWindowFrom(tab) <= 0) return false;
-  const sc = tab.id === state.activeId ? $('#timeline-scroll') : null;
-  let anchorId = '', anchorTop = 0;
-  if (sc && tab.el.querySelector(':scope > .item[data-item-id]')) {
-    const r = sc.getBoundingClientRect();
-    const hit = document.elementFromPoint(r.left + Math.min(40, r.width / 2), r.top + Math.min(24, r.height / 2));
-    const itemEl = hit && hit.closest ? hit.closest('[data-item-id]') : null;
-    if (itemEl && tab.el.contains(itemEl)) { anchorId = itemEl.dataset.itemId || ''; anchorTop = itemEl.getBoundingClientRect().top; }
+// History search can jump directly to a distant item without mounting all
+// intervening cards. The caller positions the returned element in the viewport.
+function revealTimelineItem(tab, index) {
+  if (!tab.el || index < 0 || index >= tab.items.length) return null;
+  if (index < tab._renderFrom || index >= (tab._renderTo ?? tab.items.length)) {
+    const from = timelineOffset(tab, index, -Math.floor(TL_TAIL_ITEMS / 2));
+    tab._pinned = false;
+    paintTimeline(tab, { from, to: timelineOffset(tab, from, TL_TAIL_ITEMS) });
+    observeTimelineEdges(tab);
+    updateScrollButton();
   }
-  tab._renderFrom = 0;
-  renderTimeline(tab, false);
-  if (sc && anchorId) {
-    const el = tab.el.querySelector('[data-item-id="' + attrSel(anchorId) + '"]');
-    if (el) { sc.scrollTop += el.getBoundingClientRect().top - anchorTop; tab.scrollTop = sc.scrollTop; }
-  }
-  return true;
+  return timelineItemEl(tab, index);
 }
 /** Whether text inside `el` belongs to a visible timeline card. Mirrors the CSS
  *  display:none of collapsed thinking/tool bodies by checking the card's open state
@@ -133,84 +221,113 @@ function timelineTextVisible(el) {
   const card = body.closest('.thinking-card, .tool-card');
   return !card || card.classList.contains('open');
 }
-function isNearBottom() { const sc = $('#timeline-scroll'); if (!sc) return true; return sc.scrollHeight - sc.scrollTop - sc.clientHeight < 140; }
-function scrollToBottom(tab, force) {
-  if (!tab || tab.id !== state.activeId) return;
-  const sc = $('#timeline-scroll'); if (!sc) return;
-  const doIt = () => { sc.scrollTop = sc.scrollHeight; tab.scrollTop = sc.scrollTop; tab._pinned = true; updateScrollButton(); };
-  doIt(); requestAnimationFrame(doIt); setTimeout(doIt, 60); setTimeout(doIt, 220);
+function isNearBottom(tab, sc) {
+  return tab._renderTo == null && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 140;
+}
+function rememberTimelinePosition(tab, sc) {
+  tab._pinned = isNearBottom(tab, sc) || (tab._pinned && tab._pinTop === sc.scrollTop);
+  tab.scrollTop = sc.scrollTop;
+  tab._anchor = tab._pinned ? null : timelineAnchor(tab, sc);
+}
+function scrollToBottom(tab) {
+  if (!tab || tab.id !== state.activeId || state.subagentView) return;
+  tab._pinned = true;
+  if (tab._renderTo != null) {
+    tab._renderFrom = null;
+    paintTimeline(tab);
+    observeTimelineEdges(tab);
+    if (typeof refreshFindHighlights === 'function') refreshFindHighlights(tab);
+  }
+  repinTimelineBottom(tab);
 }
 function scrollToBottomIfPinned(tab, allowAuto) {
-  if (!tab || tab.id !== state.activeId) return;
-  if (!tab._pinned) return;
+  if (!tab || tab.id !== state.activeId || !tab._pinned || state.subagentView) return;
   if (state.settings.autoScroll === false && !allowAuto) return;
-  const sc = $('#timeline-scroll'); if (!sc) return;
-  requestAnimationFrame(() => { if (tab.id === state.activeId) { sc.scrollTop = sc.scrollHeight; tab.scrollTop = sc.scrollTop; } });
+  requestAnimationFrame(() => {
+    if (tab === activeTab() && tab._pinned && !state.subagentView) pinTimelineBottom(tab);
+  });
 }
 function syncTimelineToActive() {
   const tab = activeTab(); const timelineEl = $('#timeline'); const sc = $('#timeline-scroll');
-  if (!tab) { timelineEl.replaceChildren(); observeEarlierSentinel(null); return; }
+  if (!tab) { timelineEl.replaceChildren(); observeTimelineEdges(null); return; }
   const el = ensureTabEl(tab);
   if (timelineEl.firstElementChild !== el || timelineEl.children.length !== 1) timelineEl.replaceChildren(el);
   timelineEl.classList.toggle('empty', tab.items.length === 0);
-  if (sc) { if (tab._pinned) { sc.scrollTop = sc.scrollHeight; repinTimelineBottom(tab); } else sc.scrollTop = tab.scrollTop || 0; }
+  if (sc) {
+    if (tab._pinned) repinTimelineBottom(tab);
+    else restoreTimelineAnchor(tab, sc, tab._anchor);
+  }
   restoreThinkingScroll(tab);
   updateScrollButton();
-  observeEarlierSentinel(tab);
+  observeTimelineEdges(tab);
 }
 function updateScrollButton() {
   const btn = $('#scroll-bottom'), sc = $('#timeline-scroll'); if (!btn || !sc) return;
-  const far = sc.scrollHeight - sc.scrollTop - sc.clientHeight > 260;
+  const far = (!state.subagentView && activeTab()?._renderTo != null) || sc.scrollHeight - sc.scrollTop - sc.clientHeight > 260;
   btn.classList.toggle('show', far);
 }
-/** Offscreen messages use estimated heights (content-visibility: auto), so scrolling to
- *  the bottom once can land above the true end of the conversation: laying out the last
- *  messages grows the scroller afterwards. Re-pin for the next frame(s) if still pinned. */
+function pinTimelineBottom(tab) {
+  const sc = $('#timeline-scroll'); if (!sc) return;
+  sc.scrollTop = sc.scrollHeight;
+  tab._pinTop = tab.scrollTop = sc.scrollTop;
+  updateScrollButton();
+}
+// Offscreen cards initially use estimated heights. Their first layout can grow
+// the scroller before the scroll event for our own write is delivered.
 function repinTimelineBottom(tab) {
+  pinTimelineBottom(tab);
   const pin = () => {
-    if (!tab || tab.id !== state.activeId || !tab._pinned || !tab.el) return;
-    const sc = $('#timeline-scroll'); if (!sc) return;
-    sc.scrollTop = sc.scrollHeight; tab.scrollTop = sc.scrollTop; updateScrollButton();
+    if (tab !== activeTab() || !tab._pinned || state.subagentView) return;
+    pinTimelineBottom(tab);
   };
-  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => { pin(); requestAnimationFrame(pin); });
+  requestAnimationFrame(() => { pin(); requestAnimationFrame(pin); });
   setTimeout(pin, 90);
 }
 function jumpToBottom() {
-  const tab = activeTab(); const sc = $('#timeline-scroll'); if (!sc) return;
-  const inSub = !!(state.subagentView && tab && state.subagentView.tabId === tab.id);
-  if (tab) { if (inSub) tab._subViewPinned = true; else tab._pinned = true; }
-  try { sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' }); } catch (e) { sc.scrollTop = sc.scrollHeight; }
-  setTimeout(() => { if (tab) { sc.scrollTop = sc.scrollHeight; if (inSub) tab._subViewPinned = true; else { tab.scrollTop = sc.scrollTop; tab._pinned = true; } } updateScrollButton(); }, 380);
+  const tab = activeTab(); const sc = $('#timeline-scroll'); if (!sc || !tab) return;
+  const view = state.subagentView;
+  if (!view && tab._renderTo != null) { scrollToBottom(tab); return; }
+  sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
+  setTimeout(() => {
+    if (tab !== activeTab() || state.subagentView !== view) return;
+    if (view) { sc.scrollTop = sc.scrollHeight; tab._subViewPinned = true; updateScrollButton(); }
+    else scrollToBottom(tab);
+  }, 380);
 }
-function renderTimeline(tab, _unused) {
-  if (!tab || !tab.el) return;
-  const isActive = tab.id === state.activeId;
-  const sc = isActive ? $('#timeline-scroll') : null;
-  const wasPinned = isActive ? (tab._pinned !== false && isNearBottom()) : tab._pinned !== false;
-  const prevTop = sc ? sc.scrollTop : 0;
-  const prevLeft = sc ? sc.scrollLeft : 0;
-  tab._renderFrom = timelineWindowFrom(tab);
-  // This rebuild already includes every pending delta, including when a
-  // timeline refresh unrelated to streaming runs between two batches.
+function paintTimeline(tab, range = timelineWindow(tab)) {
+  // The snapshot includes pending deltas. Never append them a second time.
   if (tab.streamTimer) flushStreamPending(tab);
-  tab.el.innerHTML = buildTimelineHtml(tab, tab._renderFrom);
+  const { from, to } = range;
+  tab._renderFrom = from;
+  tab._renderTo = to < tab.items.length ? to : null;
+  tab._showThinking = state.settings.showThinking;
+  tab._expandThinking = state.settings.expandThinking;
+  tab.el.innerHTML = tab.items.length
+    ? earlierAnchorHtml(from) + timelineItemsHtml(tab, from, to) + laterAnchorHtml(tab.items.length - to)
+    : heroHtml(tab);
   tab.el.classList.toggle('empty-hero', tab.items.length === 0);
   tab._rendered = true;
-  restoreThinkingScroll(tab);
-  const subViewOpen = !!(state.subagentView && state.subagentView.tabId === tab.id);
-  if (isActive && !subViewOpen) {
-    const timelineEl = $('#timeline');
-    if (timelineEl.firstElementChild !== tab.el || timelineEl.children.length !== 1) timelineEl.replaceChildren(tab.el);
-    timelineEl.classList.toggle('empty', tab.items.length === 0);
-    if (sc) {
-      if (wasPinned && state.settings.autoScroll !== false) { sc.scrollTop = sc.scrollHeight; repinTimelineBottom(tab); }
-      else if (prevTop > 0) sc.scrollTop = prevTop;
-      sc.scrollLeft = prevLeft; tab.scrollTop = sc.scrollTop;
-    }
-    updateScrollButton();
-    observeEarlierSentinel(tab);
-    if (typeof scheduleFindRecompute === 'function') scheduleFindRecompute();
+}
+function renderTimeline(tab) {
+  if (!tab || !tab.el) return;
+  // Background events update the model. Build their DOM just once on return,
+  // without reading the shared scroller while it belongs to another tab.
+  if (state.activeId != null && (tab.id !== state.activeId || state.subagentView)) {
+    tab._rendered = false;
+    if (tab.streamTimer) flushStreamPending(tab);
+    return;
   }
+  const sc = tab.id === state.activeId ? $('#timeline-scroll') : null;
+  if (sc) rememberTimelinePosition(tab, sc);
+  paintTimeline(tab);
+  if (!sc) return;
+  $('#timeline').classList.toggle('empty', tab.items.length === 0);
+  if (tab._pinned && state.settings.autoScroll !== false) repinTimelineBottom(tab);
+  else restoreTimelineAnchor(tab, sc, tab._anchor);
+  restoreThinkingScroll(tab);
+  updateScrollButton();
+  observeTimelineEdges(tab);
+  if (typeof scheduleFindRecompute === 'function') scheduleFindRecompute();
 }
 function greetingText() {
   const h = new Date().getHours();
@@ -250,15 +367,6 @@ function heroHtml(tab) {
       ${body}${meta}
     </div>`;
 }
-function buildTimelineHtml(tab) {
-  if (!tab.items.length) return heroHtml(tab);
-  const out = [];
-  for (const it of tab.items) {
-    const h = renderItemHtml(it, tab);
-    if (h) out.push(h);
-  }
-  return out.join('');
-}
 function renderItemHtml(it, tab) {
   switch (it.kind) {
     case 'user': {
@@ -281,11 +389,13 @@ function thinkingIsOpen(tab, it) {
 function renderThinkingHtml(it, tab) {
   if (state.settings.showThinking === false) return '';
   const open = thinkingIsOpen(tab, it);
+  // A live stream appends to the same text node, even while the card is closed.
+  const text = open || it.streaming ? esc(it.text || '…') : '';
   const chars = (it.text || '').length; const tokens = Math.max(0, Math.round(chars / 3.5));
   const meta = it.streaming ? `${fmtNum(tokens)} tokens · 实时` : `${it.durationMs ? fmtDuration(it.durationMs) + ' · ' : ''}${fmtNum(tokens)} tokens`;
   return `<div class="item"><div class="thinking-card ${open ? 'open' : ''} ${it.streaming ? 'streaming' : ''}" data-item-id="${esc(it.id)}">
     <button class="thinking-head" data-action="toggle-thinking" data-id="${esc(it.id)}"><span class="th-ic">${icon('brain', 14)}</span><span class="thinking-title">${it.streaming ? '正在思考…' : '思考过程'}</span><span class="thinking-meta">${meta}</span><span class="thinking-chev">${icon('chevron-down', 15)}</span></button>
-    <div class="thinking-body"><div class="thinking-text">${esc(it.text || '…')}</div></div></div></div>`;
+    <div class="thinking-body"><div class="thinking-text">${text}</div></div></div></div>`;
 }
 // The CLI may report the same text via message_stop, assistant and result.
 // Reuse the formatted HTML across timeline rebuilds without persisting it.
@@ -352,10 +462,11 @@ function describeTool(it) {
     return { ic: 'file-plus', color: 'green', label: '写入文件', title: basename(fp) || '新文件', sub: [dirname(fp), lines ? `${lines} 行` : ''].filter(Boolean).join(' · '), fp, kind: 'write', content };
   }
   if (tl === 'edit' || tl === 'multiedit' || tl === 'notebookedit') {
-    const edits = Array.isArray(input.edits) ? input.edits : null; const rows = [];
-    if (edits) edits.forEach(e => rows.push(...lineDiffRows(e.old_string, e.new_string)));
-    else if (tl === 'notebookedit') rows.push(...lineDiffRows(String(input.old_source || ''), String(input.new_source || input.cell_source || '')));
-    else rows.push(...lineDiffRows(input.old_string, input.new_string));
+    // A large edit can exceed the engine's argument limit with push(...rows).
+    let rows;
+    if (Array.isArray(input.edits)) rows = input.edits.flatMap(e => lineDiffRows(e.old_string, e.new_string));
+    else if (tl === 'notebookedit') rows = lineDiffRows(String(input.old_source || ''), String(input.new_source || input.cell_source || ''));
+    else rows = lineDiffRows(input.old_string, input.new_string);
     const st = diffStats(rows);
     return { ic: 'file-pen', color: 'amber', label: '编辑文件', title: basename(fp) || '文件', sub: dirname(fp), fp, kind: 'edit', stats: st, hasStats: rows.length > 0 };
   }
@@ -394,7 +505,7 @@ function fileActionsHtml(fp) {
   return `<div class="tool-actions"><button class="tool-link-btn" data-action="open-file" data-path="${esc(fp)}">${icon('eye', 12)}查看文件</button><button class="tool-link-btn" data-action="open-in-explorer" data-path="${esc(fp)}">${icon('external', 12)}在资源管理器中显示</button></div>`;
 }
 
-function toolBodyHtml(it, d) {
+function toolBodyHtml(it, d, deferCode = false) {
   const input = it.input || {}; const parts = [];
   if (d.kind === 'bash') {
     const c = clamp(d.cmd || '', 8000);
@@ -417,8 +528,11 @@ function toolBodyHtml(it, d) {
   if (d.kind === 'write') {
     const fp = d.fp; const content = d.content || ''; const lines = content ? content.split('\n').length : 0; const lang = langFromExt(extOf(fp));
     if (content) {
-      const c = clamp(content, 24000); const hi = highlightCode(c.text, lang);
-      parts.push(`<div class="tool-sec-title"><span>写入内容 · ${lines} 行</span><span>${fmtSize(content.length)}</span></div><pre class="tool-pre"><code class="${hi != null ? 'hljs' : ''}">${hi != null ? hi : esc(c.text)}</code></pre>`);
+      const c = clamp(content, 24000);
+      const lazy = deferCode && lang !== 'plaintext' && typeof IntersectionObserver === 'function';
+      const hi = lazy ? null : highlightCode(c.text, lang);
+      const attrs = lazy ? ` data-preview-lang="${esc(lang)}"` : hi != null ? ' class="hljs"' : '';
+      parts.push(`<div class="tool-sec-title"><span>写入内容 · ${lines} 行</span><span>${fmtSize(content.length)}</span></div><pre class="tool-pre"><code${attrs}>${hi ?? esc(c.text)}</code></pre>`);
       if (c.truncated || content.length > 24000) parts.push(`<div class="tool-note">${icon('info', 13)}仅预览前 24,000 个字符</div>`);
     } else parts.push(`<div class="tool-note">${icon('file-plus', 13)}创建一个空文件</div>`);
     if (it.isError) parts.push(`<div class="tool-sec-title"><span>执行结果</span></div>${toolResultBlock(it)}`);
@@ -502,11 +616,10 @@ function renderToolCard(it, tab) {
       </button>
       ${openBtn}
     </div>
-    <div class="tool-body">${toolBodyHtml(it, d)}</div>
+    <div class="tool-body">${open ? toolBodyHtml(it, d, tab.items.length > TL_FULL_LIMIT) : ''}</div>
   </div></div>`;
 }
-/* Re-defined after tool card renderer: adds the earlier-history loader and a one-shot
-   entry animation only for newly appended items. */
+// Index the outer wrapper too, including turn separators and nested tool cards.
 function timelineItemsHtml(tab, from, to) {
   if (!tab._seenIds) tab._seenIds = new Set();
   const items = tab.items || []; const start = Math.max(0, from || 0); const end = Math.min(items.length, to == null ? items.length : to);
@@ -515,16 +628,9 @@ function timelineItemsHtml(tab, from, to) {
     const it = items[i];
     let h = renderItemHtml(it, tab);
     if (!h) continue;
-    if (!tab._seenIds.has(it.id)) h = h.replace('<div class="item', '<div class="item fresh').replace('<div class="item fresh fresh', '<div class="item fresh');
-    out.push(h);
+    const fresh = tab._seenIds.has(it.id) ? '' : ' fresh';
+    out.push(h.replace('<div class="item', `<div data-tl-index="${i}" class="item${fresh}`));
+    tab._seenIds.add(it.id);
   }
-  for (let i = start; i < end; i++) tab._seenIds.add(items[i].id);
   return out.join('');
-}
-function buildTimelineHtml(tab, fromOverride) {
-  if (!tab.items.length) return heroHtml(tab);
-  const from = fromOverride != null ? Math.max(0, fromOverride) : timelineWindowFrom(tab);
-  if (!tab._seenIds) tab._seenIds = new Set();
-  for (let i = 0; i < from; i++) tab._seenIds.add(tab.items[i].id);
-  return earlierAnchorHtml(from) + timelineItemsHtml(tab, from);
 }

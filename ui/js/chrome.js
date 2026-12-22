@@ -94,6 +94,13 @@ function renderSessionItem(s) {
   else if (s.origin === 'claude') origin = '<span class="si-origin">已导入</span>';
   return `<div class="session-item ${active ? 'active' : ''}" data-action="open-session" data-id="${esc(s.id)}" title="${esc(s.cwd || '')}"><div class="si-top"><span class="si-title">${pinned ? `<span class="si-pinmark">${icon('star', 11)}</span>` : ''}${esc(s.title || '未命名会话')}</span>${st && st !== 'idle' && st !== 'empty' ? `<span class="tab-dot ${st}" style="flex-shrink:0"></span>` : ''}<span class="si-time">${fmtRel(s.updatedAt)}</span></div><div class="si-sub">${origin}${bits.join('<span class="si-sep">·</span>')}</div><div class="si-actions"><button class="${pinned ? 'pinned' : ''}" data-action="pin-session" data-id="${esc(s.id)}" title="${pinned ? '取消置顶' : '置顶会话'}">${icon('star', 13)}</button><button data-action="fork-session" data-id="${esc(s.id)}" title="分叉会话">${icon('git-branch', 13)}</button><button data-action="rename-session" data-id="${esc(s.id)}" title="重命名">${icon('pencil', 13)}</button><button data-action="archive-session" data-id="${esc(s.id)}" title="归档会话（可恢复，不删除数据）">${icon('archive', 13)}</button></div></div>`;
 }
+// Switching tabs only changes the selection. Rebuilding hundreds of session
+// rows here also discards the sidebar's focused controls.
+function syncSidebarSelection() {
+  const host = $('#session-list'); if (!host) return;
+  host.querySelector('.session-item.active')?.classList.remove('active');
+  host.querySelector('.session-item[data-id="' + attrSel(state.activeId) + '"]')?.classList.add('active');
+}
 function renderSidebar() {
   renderProjectSwitch(); renderSideFoot(); renderSessionFilter();
   const host = $('#session-list'); if (!host) return;

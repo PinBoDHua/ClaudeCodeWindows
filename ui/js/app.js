@@ -92,7 +92,13 @@ function initEvents() {
   if (sc) sc.addEventListener('scroll', () => {
     const tab = activeTab(); if (!tab) return;
     if (state.subagentView && state.subagentView.tabId === tab.id) { tab._subViewPinned = (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 140); updateScrollButton(); return; }
-    tab.scrollTop = sc.scrollTop; tab._pinned = (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 140);
+    // A delayed scroll event for a programmatic pin can arrive after a code
+    // block has grown. Only user movement should cancel that pending pin.
+    if (sc.scrollTop !== tab._pinTop) {
+      tab._pinTop = null;
+      tab._pinned = isNearBottom(tab, sc);
+    }
+    tab.scrollTop = sc.scrollTop;
     updateScrollButton();
   }, { passive: true });
   window.addEventListener('resize', debounce(() => { closePopovers(); if (typeof fitTerminal === 'function') fitTerminal(); }, 120));

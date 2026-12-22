@@ -77,7 +77,6 @@ function tabFromDoc(doc) {
   const ctxExplicit = (m.contextLengthExplicit === true || (m.contextLengthExplicit == null && savedCtx != null && savedCtx !== '')) && savedCtx != null;
   const effort = effortExplicit ? savedEffort : (state.settings.effort || 'default');
   const contextLength = ctxExplicit ? savedCtx : (state.settings.contextLength || '');
-  if (!items.some(i => i.kind === 'tool')) { /* nothing */ }
   const tk = m.tokens || {};
   const origin = (m.origin === 'claude' || isNative) ? 'claude' : 'studio';
   const tab = makeTab({
@@ -97,28 +96,41 @@ function tabFromDoc(doc) {
 }
 async function openSession(id) {
   if (state.tabs[id]) { activateTab(id); return; }
-  state._opening = state._opening || new Set(); if (state._opening.has(id)) return; state._opening.add(id);
+  state._requestedSession = id;
+  state._opening ??= new Map();
+  if (state._opening.has(id)) return state._opening.get(id);
+  const opening = loadSessionTab(id);
+  state._opening.set(id, opening);
+  try { await opening; } finally { state._opening.delete(id); }
+}
+async function loadSessionTab(id) {
   try {
     const doc = await hostCall('get_session', { id });
     if (!doc || !doc.meta) throw new Error('会话数据无效');
-    const tab = tabFromDoc(doc); state.tabs[tab.id] = tab; state.tabOrder.push(tab.id); ensureTabEl(tab);
-    activateTab(tab.id);
+    const tab = tabFromDoc(doc); state.tabs[tab.id] = tab; state.tabOrder.push(tab.id);
+    // A slow disk read must not steal focus or lay out a transcript after
+    // the user has already switched elsewhere.
+    if (state._requestedSession === id) activateTab(tab.id);
+    else renderTabs();
   } catch (e) { toast('无法打开会话：' + (e.message || e), 'error'); }
-  finally { state._opening.delete(id); }
 }
 function activateTab(id, opts) {
   opts = opts || {}; const next = state.tabs[id]; if (!next) return;
+  state._requestedSession = null;
+  // Prepare detached content before changing the active composer or tab.
+  ensureTabEl(next);
   const hadSubView = !!state.subagentView;
   if (hadSubView) { state.subagentView = null; document.body.classList.remove('subagent-view-open'); }
   const old = activeTab(); const input = $('#composer-input'); const sc = $('#timeline-scroll');
   if (old && old.id !== id) {
-    if (sc) { old.scrollTop = sc.scrollTop; old._pinned = isNearBottom(); }
+    if (sc && !hadSubView) rememberTimelinePosition(old, sc);
     if (input) old.draft = input.value;
-  } else if (old && old.id === id && state.activeId === id) { ensureTabEl(next); if (hadSubView) syncTimelineToActive(); loadComposerForTab(next); if (opts.focusComposer) focusComposer(); return; }
+  } else if (old && old.id === id) { if (hadSubView) syncTimelineToActive(); loadComposerForTab(next); if (opts.focusComposer) focusComposer(); return; }
   closePopovers(); closeMentionPopup(); closeSlashPopup(); if (typeof closeFindBar === 'function') closeFindBar(false);
   state.activeId = id;
-  ensureTabEl(next); syncTimelineToActive(); loadComposerForTab(next);
-  renderTabs(); renderSidebar(); renderChatHead(); updateComposerUI(); renderInspector(); renderPermissionHost(); updateWindowTitle();
+  loadComposerForTab(next);
+  renderTabs(); syncSidebarSelection(); renderChatHead(); renderInspector(); renderPermissionHost(); updateWindowTitle();
+  syncTimelineToActive();
   const inv = state.settings.inspectorTab || 'overview';
   if (next.cwd && inv === 'changes' && (next.gitDirty || !next.git)) refreshGitForTab(next);
   if (next.cwd && inv === 'files') loadDirEntries(next.cwd);
@@ -301,7 +313,8 @@ function handleAction(el, e) {
     case 'new-tab': startNewSession(); break;
     case 'open-session': openSession(el.dataset.id); break;
     case 'load-more-sessions': loadMoreSessions(); break;
-    case 'load-earlier': { if (tab && typeof expandTimelineEarlier === 'function') expandTimelineEarlier(tab, TL_CHUNK_ITEMS); break; }
+    case 'load-earlier': pageTimeline(tab, true); break;
+    case 'load-later': pageTimeline(tab, false); break;
     case 'rename-session': e.stopPropagation(); renameSession(el.dataset.id); break;
     case 'archive-session': e.stopPropagation(); archiveSession(el.dataset.id); break;
     case 'archive-restore': restoreArchivedSession(el.dataset.id, { fromArchive: true }); break;
@@ -344,19 +357,31 @@ function handleAction(el, e) {
       if (!tab) break; const it = findItem(tab, el.dataset.id); if (!it) break;
       const nowOpen = !thinkingIsOpen(tab, it); tab.thinkingOpen.set(el.dataset.id, nowOpen);
       const card = el.closest('.thinking-card'); if (card) card.classList.toggle('open', nowOpen);
-      if (nowOpen && card) {
-        const textEl = card.querySelector('.thinking-text');
-        if (textEl) {
-          if (it.streaming) {
-            setThinkingFollow(tab, it.id, true);
-            requestAnimationFrame(() => { if (card.classList.contains('open')) textEl.scrollTop = textEl.scrollHeight; });
-          } else textEl.scrollTop = 0;
-        }
+      const textEl = card && card.querySelector('.thinking-text');
+      if (textEl && !it.streaming) {
+        textEl.textContent = nowOpen ? (it.text || '…') : '';
+        if (nowOpen) textEl.scrollTop = 0;
+      } else if (textEl && nowOpen) {
+        setThinkingFollow(tab, it.id, true);
+        requestAnimationFrame(() => { if (card.classList.contains('open')) textEl.scrollTop = textEl.scrollHeight; });
       }
       if (typeof scheduleFindRecompute === 'function') scheduleFindRecompute();
       break;
     }
-    case 'toggle-tool': { if (!tab) break; const card = el.closest('.tool-card'); if (!card) break; const nowOpen = !card.classList.contains('open'); tab.toolOpen.set(el.dataset.id, nowOpen); card.classList.toggle('open', nowOpen); if (typeof scheduleFindRecompute === 'function') scheduleFindRecompute(); break; }
+    case 'toggle-tool': {
+      if (!tab) break;
+      const card = el.closest('.tool-card'); if (!card) break;
+      const body = card.querySelector('.tool-body'); if (!body) break;
+      const nowOpen = !card.classList.contains('open');
+      if (nowOpen) {
+        const it = findItem(tab, el.dataset.id); if (!it || it.kind !== 'tool') break;
+        body.innerHTML = toolBodyHtml(it, describeTool(it), tab.items.length > TL_FULL_LIMIT);
+      } else body.replaceChildren();
+      tab.toolOpen.set(el.dataset.id, nowOpen); card.classList.toggle('open', nowOpen);
+      if (tab.items.length > TL_FULL_LIMIT) observeCodePreviews(card.closest('.timeline-inner, .subagent-page'));
+      if (typeof scheduleFindRecompute === 'function') scheduleFindRecompute();
+      break;
+    }
     case 'copy-item': { const it = tab && findItem(tab, el.dataset.id); if (it) copyWithToast(it.text || ''); break; }
     case 'copy-code': { const codeEl = el.closest('.md-code') && el.closest('.md-code').querySelector('pre code'); if (codeEl) copyWithToast(codeEl.innerText || '', '代码已复制'); break; }
     case 'search-all-content': { const q = (state.sidebarQuery || '').trim(); openGlobalSearch(q); break; }

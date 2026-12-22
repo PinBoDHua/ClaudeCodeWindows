@@ -276,7 +276,7 @@ function subagentChanged(tab, opts) {
   const viewing = state.subagentView && state.subagentView.tabId === tab.id;
   if (state.activeId === tab.id) {
     if (!viewing) { renderTimeline(tab, true); if (opts.scroll !== false) scrollToBottomIfPinned(tab, true); }
-    else scheduleSubagentViewRender();
+    else { tab._rendered = false; scheduleSubagentViewRender(); }
   } else { renderTimeline(tab, false); }
   if (typeof chromeSoon === 'function') chromeSoon(tab);
   if (opts.save !== false) saveSessionSoon(tab, 650);
@@ -357,6 +357,8 @@ function openSubagentView(subId, tabId) {
     stack = (cur.stack || []).concat([cur.subId]);
   }
   closeModal(true);
+  closeFindBar(false);
+  if (!cur && tab.id === state.activeId) rememberTimelinePosition(tab, $('#timeline-scroll'));
   state.subagentView = { tabId: tab.id, subId: canonical, stack };
   tab._subViewPinned = true;
   renderSubagentView();
@@ -373,8 +375,8 @@ function closeSubagentView(all) {
   state.subagentView = null;
   document.body.classList.remove('subagent-view-open');
   if (tab && tab.id === state.activeId) {
-    renderTimeline(tab, false);
-    if (!tab._pinned) { const sc = $('#timeline-scroll'); if (sc) { sc.scrollTop = tab.scrollTop || 0; updateScrollButton(); } }
+    tab._rendered = false;
+    syncTimelineToActive();
     renderChatHead(); updateComposerUI(); if (typeof renderInspector === 'function') renderInspector();
   }
 }
@@ -399,6 +401,7 @@ function renderSubagentView() {
   const wasPinned = tab._subViewPinned !== false;
   if (!page) { page = document.createElement('div'); page.className = 'subagent-page'; tl.replaceChildren(page); tab._subViewPinned = true; }
   page.innerHTML = subagentPageHtml(tab, sub);
+  observeCodePreviews(page);
   if (wasPinned) { sc.scrollTop = sc.scrollHeight; } else { sc.scrollTop = prevTop; }
   updateScrollButton();
 }

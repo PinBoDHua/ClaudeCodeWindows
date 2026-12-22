@@ -89,9 +89,8 @@ function renderGlobalSearch() {
 }
 async function openSearchHit(sessionId, match) {
   closeModal(true);
-  const existed = !!state.tabs[sessionId];
-  if (!existed) { await openSession(sessionId); await sleep(760); } else { activateTab(sessionId); await sleep(260); }
-  focusSearchHitInActiveTab(match || {});
+  await openSession(sessionId);
+  if (state.activeId === sessionId) focusSearchHitInActiveTab(match || {});
 }
 function focusSearchHitInActiveTab(match) {
   const tab = activeTab(); if (!tab) return;
@@ -100,9 +99,8 @@ function focusSearchHitInActiveTab(match) {
   if (!item && match.needle) item = tab.items.find(it => (it.kind === 'user' || it.kind === 'assistant') && String(it.text || '').includes(match.needle));
   if (!item && match.needle) { const n = match.needle.slice(0, 14); item = tab.items.find(it => (it.kind === 'user' || it.kind === 'assistant') && String(it.text || '').includes(n)); }
   if (item && tab.el) {
-    if (typeof timelineWindowFrom === 'function' && timelineWindowFrom(tab) > 0 && typeof expandTimelineAll === 'function') expandTimelineAll(tab);
-    const el = tab.el.querySelector('[data-item-id="' + attrSel(item.id) + '"]');
-    if (el) { tab._pinned = false; el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.classList.add('find-flash'); setTimeout(() => el.classList.remove('find-flash'), 2400); updateScrollButton(); return; }
+    const el = revealTimelineItem(tab, tab.items.indexOf(item));
+    if (el) { tab._pinned = false; el.scrollIntoView({ block: 'center', behavior: 'instant' }); el.classList.add('find-flash'); setTimeout(() => el.classList.remove('find-flash'), 2400); updateScrollButton(); return; }
   }
   const sc = $('#timeline-scroll'); if (sc) { tab._pinned = false; sc.scrollTop = 0; updateScrollButton(); }
 }
@@ -119,71 +117,130 @@ function openFindBar() {
   let seed = ''; try { seed = String(window.getSelection ? window.getSelection().toString() : '').trim(); } catch (e) {}
   if (seed && seed.length <= 80 && seed.indexOf('\n') < 0) input.value = seed;
   input.focus(); input.select();
-  if (input.value) runFind(input.value, false); else { state.find = { query: '', hits: [], active: -1, capped: false }; updateFindBar(); }
+  runFind(input.value, false);
 }
 function closeFindBar(restoreFocus) {
   const bar = $('#find-bar'); if (!bar || !bar.classList.contains('show')) return;
-  bar.classList.remove('show'); clearTimeout(state._findTimer); clearTimeout(state._findReTimer); clearFindHighlights();
-  state.find = { query: '', hits: [], active: -1, capped: false };
+  bar.classList.remove('show'); runFind('', false);
   if (restoreFocus !== false) { const c = $('#composer-input'); if (c) c.focus(); }
 }
-function runFind(query, keepActive) {
-  const tab = activeTab(); const q = String(query || ''); const prev = state.find || {};
-  clearFindHighlights();
-  if (!tab || !tab.el || !q.trim()) { state.find = { query: q, hits: [], active: -1, capped: false }; updateFindBar(); return; }
-  // A windowed conversation only has its newest items in the DOM; materialize the rest so
-  // find covers the whole conversation, not just what is currently rendered.
-  if (typeof timelineWindowFrom === 'function' && timelineWindowFrom(tab) > 0 && typeof expandTimelineAll === 'function') expandTimelineAll(tab);
-  const needle = q.toLowerCase(); const hits = []; let capped = false;
-  const walker = document.createTreeWalker(tab.el, NodeFilter.SHOW_TEXT, { acceptNode(node) {
-    if (!node.nodeValue || !node.parentElement) return NodeFilter.FILTER_REJECT;
-    const p = node.parentElement;
-    if (p.closest('button, .msg-actions, script, style, .turn-sep')) return NodeFilter.FILTER_REJECT;
-    if (typeof timelineTextVisible === 'function' ? !timelineTextVisible(p) : !p.offsetParent) return NodeFilter.FILTER_REJECT;
-    return NodeFilter.FILTER_ACCEPT;
-  } });
+const FIND_LIMIT = 400;
+function findItemMatches(el, needle) {
+  const matches = [];
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   let node;
   while ((node = walker.nextNode())) {
-    const text = node.nodeValue; const low = text.toLowerCase(); let from = 0;
-    while (true) {
-      const idx = low.indexOf(needle, from); if (idx < 0) break;
-      if (hits.length >= 400) { capped = true; break; }
-      try {
-        const r = document.createRange(); r.setStart(node, idx); r.setEnd(node, idx + needle.length);
-        const itemEl = node.parentElement.closest('[data-item-id]');
-        hits.push({ range: r, itemId: itemEl ? itemEl.dataset.itemId : '' });
-      } catch (e) {}
-      from = idx + Math.max(1, needle.length);
+    const low = node.nodeValue.toLowerCase();
+    let idx = low.indexOf(needle);
+    if (idx < 0) continue;
+    const p = node.parentElement;
+    if (!p || p.closest('button, .msg-actions, script, style, .turn-sep') || !timelineTextVisible(p)) continue;
+    while (idx >= 0 && idx + needle.length <= node.nodeValue.length) {
+      matches.push({ node, idx });
+      if (matches.length > FIND_LIMIT) return matches;
+      idx = low.indexOf(needle, idx + needle.length);
     }
-    if (capped) break;
   }
-  let active = -1;
-  if (hits.length) {
-    if (keepActive && prev.query === q && typeof prev.active === 'number' && prev.active >= 0) active = Math.min(prev.active, hits.length - 1);
-    else active = 0;
+  return matches;
+}
+function mountedFindItems(tab) {
+  const items = new Map();
+  for (const el of tab.el.children) if (el.dataset.tlIndex != null) items.set(Number(el.dataset.tlIndex), el);
+  return items;
+}
+function runFind(query, keepActive) {
+  clearTimeout(state._findTimer); clearTimeout(state._findReTimer);
+  const tab = activeTab(), q = String(query || ''), previousQuery = state.find.query;
+  if (!keepActive || state.find.query !== q) {
+    clearFindHighlights();
+    state.find = { query: q, hits: [], active: -1, capped: false };
   }
-  state.find = { query: q, hits, active, capped };
-  try { if (window.Highlight && window.CSS && CSS.highlights) CSS.highlights.set('ccs-find', new Highlight(...hits.map(h => h.range))); } catch (e) {}
-  updateFindBar(); if (active >= 0) focusFindHit();
+  if (tab?.el && !!previousQuery !== !!q) observeCodePreviews(tab.el);
+  if (!tab || !tab.el || !q.trim()) { updateFindBar(); return; }
+  const f = state.find, needle = q.toLowerCase(), hits = [], total = tab.items.length;
+  f.searching = true;
+  if (!keepActive && total > TL_FULL_LIMIT) updateFindBar();
+  let index = 0, capped = false;
+  // Keep only item/occurrence coordinates between slices. Offscreen items use
+  // the same markup and visibility rules without ever joining the live DOM.
+  function scan() {
+    if (state.find !== f || activeTab() !== tab) return;
+    const deadline = performance.now() + 8, mounted = mountedFindItems(tab);
+    let template;
+    while (index < total && !capped) {
+      const itemIndex = index++;
+      let el = mounted.get(itemIndex);
+      if (!el) {
+        template ||= document.createElement('template');
+        template.innerHTML = renderItemHtml(tab.items[itemIndex], tab);
+        el = template.content.firstElementChild;
+      }
+      const count = el ? findItemMatches(el, needle).length : 0;
+      for (let occurrence = 0; occurrence < count; occurrence++) {
+        if (hits.length === FIND_LIMIT) { capped = true; break; }
+        hits.push({ itemIndex, occurrence });
+      }
+      if (total > TL_FULL_LIMIT && performance.now() >= deadline) break;
+    }
+    if (!capped && index < total) {
+      state._findTimer = setTimeout(scan, 0);
+      return;
+    }
+    f.searching = false;
+    f.hits = hits; f.capped = capped;
+    f.active = Math.min(Math.max(f.active, 0), hits.length - 1);
+    updateFindBar();
+    if (!keepActive && hits.length) focusFindHit();
+    else refreshFindHighlights(tab);
+    if (f.dirty) { f.dirty = false; scheduleFindRecompute(); }
+  }
+  scan();
+}
+// Paging replaces DOM nodes. Rebuild ranges only for mounted hits, without
+// moving the viewport or starting another search.
+function refreshFindHighlights(tab) {
+  const f = state.find;
+  if (tab !== activeTab() || !f.query) return;
+  clearFindHighlights();
+  const mounted = mountedFindItems(tab), needle = f.query.toLowerCase(), ranges = [];
+  let matches, current;
+  for (const hit of f.hits) {
+    const el = mounted.get(hit.itemIndex); if (!el) continue;
+    if (!hit.occurrence) matches = findItemMatches(el, needle);
+    const m = matches[hit.occurrence]; if (!m) continue;
+    const range = document.createRange();
+    range.setStart(m.node, m.idx); range.setEnd(m.node, m.idx + needle.length);
+    ranges.push(range);
+    if (hit === f.hits[f.active]) current = range;
+  }
+  try {
+    if (window.Highlight && window.CSS && CSS.highlights) {
+      CSS.highlights.set('ccs-find', new Highlight(...ranges));
+      if (current) CSS.highlights.set('ccs-find-current', new Highlight(current));
+    }
+  } catch (e) {}
+  if (current) current.startContainer.parentElement.closest('[data-item-id]')?.classList.add('find-current-item');
+  return current;
 }
 function focusFindHit() {
   const f = state.find; if (!f || f.active < 0 || !f.hits.length) return;
-  const h = f.hits[f.active]; const tab = activeTab();
-  try { if (window.Highlight && window.CSS && CSS.highlights) CSS.highlights.set('ccs-find-current', new Highlight(h.range)); } catch (e) {}
-  document.querySelectorAll('.find-current-item').forEach(el => el.classList.remove('find-current-item'));
-  const p = h.range.startContainer.parentElement; const itemEl = p ? p.closest('[data-item-id]') : null; if (itemEl) itemEl.classList.add('find-current-item');
+  const tab = activeTab(); if (!tab) return;
+  const itemEl = revealTimelineItem(tab, f.hits[f.active].itemIndex);
+  const range = refreshFindHighlights(tab);
   const sc = $('#timeline-scroll'); if (!sc) return;
-  const scRect = sc.getBoundingClientRect(); let rect = null; try { rect = h.range.getBoundingClientRect(); } catch (e) {}
-  if (tab) tab._pinned = false;
-  if (rect && (rect.top !== 0 || rect.height !== 0)) { const target = sc.scrollTop + (rect.top - scRect.top) - sc.clientHeight * 0.36; sc.scrollTo({ top: Math.max(0, target), behavior: 'smooth' }); }
-  else if (itemEl) itemEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  const scRect = sc.getBoundingClientRect(), rect = range?.getBoundingClientRect();
+  tab._pinned = false;
+  // Reach the hit before either paging edge can fire during a smooth scroll.
+  if (rect && (rect.top !== 0 || rect.height !== 0)) { const target = sc.scrollTop + (rect.top - scRect.top) - sc.clientHeight * 0.36; sc.scrollTo({ top: Math.max(0, target), behavior: 'instant' }); }
+  else if (itemEl) itemEl.scrollIntoView({ block: 'center', behavior: 'instant' });
   updateFindBar();
 }
 function updateFindBar() {
   const f = state.find || { hits: [], active: -1 }; const count = $('#find-count'); if (!count) return;
   const disabled = !f.hits.length;
   ['find-prev', 'find-next'].forEach(id => { const b = $('#' + id); if (b) b.disabled = disabled; });
-  if (!f.query) { count.textContent = ''; count.classList.remove('no-hit'); }
+  if (f.searching && !f.hits.length) { count.textContent = '查找中…'; count.classList.remove('no-hit'); }
+  else if (!f.query) { count.textContent = ''; count.classList.remove('no-hit'); }
   else if (!f.hits.length) { count.textContent = '无匹配'; count.classList.add('no-hit'); }
   else { count.textContent = (f.active + 1) + ' / ' + f.hits.length + (f.capped ? '+' : ''); count.classList.remove('no-hit'); }
 }
@@ -194,12 +251,13 @@ function stepFind(dir) {
 function scheduleFindRecompute() {
   const bar = $('#find-bar'); if (!bar || !bar.classList.contains('show')) return;
   const f = state.find; if (!f || !f.query) return;
+  if (f.searching) { f.dirty = true; return; }
   clearTimeout(state._findReTimer);
   state._findReTimer = setTimeout(() => { const b = $('#find-bar'); const cur = state.find; if (b && b.classList.contains('show') && cur && cur.query) runFind(cur.query, true); }, 170);
 }
 function initFindBar() {
   const input = $('#find-input'); if (!input || input.dataset.bound) return; input.dataset.bound = '1';
-  input.addEventListener('input', () => { clearTimeout(state._findTimer); state._findTimer = setTimeout(() => runFind(input.value, false), 110); });
+  input.addEventListener('input', () => { runFind('', false); state._findTimer = setTimeout(() => runFind(input.value, false), 110); });
   input.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); }

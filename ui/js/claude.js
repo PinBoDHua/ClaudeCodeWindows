@@ -88,7 +88,7 @@ function scheduleStreamUpdate(tab, item, delta) {
     tab.streamTimer = null;
     const pending = Array.from(tab.streamPending.values()); tab.streamPending.clear();
     for (const { item: it, delta } of pending) {
-      if (!tab.el || !it.streaming) continue;
+      if (!tab.el || tab._rendered === false || !it.streaming) continue;
       const el = tab.el.querySelector(`[data-item-id="${attrSel(it.id)}"]`);
       if (el) updateStreamingDom(el, it, tab, delta);
     }
